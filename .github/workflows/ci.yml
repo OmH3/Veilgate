@@ -2,16 +2,24 @@ name: CI Quality Gate
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feature/**"]
   pull_request:
     branches: [main, develop]
+  workflow_dispatch:
+
+# Never reach a real OS keyring from a test or from a gateway a test starts (the approval key goes to a key file instead).
+env:
+  PYTHON_KEYRING_BACKEND: keyring.backends.fail.Keyring
 
 jobs:
   test:
-    name: Unit & Security Tests
-    runs-on: ubuntu-latest
+    name: Unit & Security (${{ matrix.os }}, py${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
+      fail-fast: false
       matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
         python-version: ["3.11", "3.12"]
 
     steps:
@@ -27,7 +35,55 @@ jobs:
         run: uv python install ${{ matrix.python-version }}
 
       - name: Install dependencies
-        run: uv sync --extra dev --extra dashboard
+        run: uv sync --python ${{ matrix.python-version }} --extra dev --extra dashboard
 
-      - name: Run unit test suite
-        run: uv run pytest tests/unit -q
+      - name: Run unit and security tests
+        run: uv run pytest tests/unit tests/security -q
+
+      # T4: this test starts a real subprocess; it used to fail whenever that start took about 5 s.
+      - name: Run the upstream connection-lifetime test
+        run: uv run pytest tests/test_upstream_reuse.py -q
+
+      # T17: a skipped test is not a pass. The POSIX key-file test only runs on Linux and macOS, so require that it ran and passed.
+      - name: POSIX key-file test must run, not skip
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          uv run pytest tests/unit/test_key_file_access.py -q -rA -k posix | tee posix.txt
+          grep -q "^PASSED tests/unit/test_key_file_access.py::test_posix_refuses_a_key_file_open_to_the_group" posix.txt
+
+  e2e:
+    name: End-to-end (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+
+      - name: Set up Python 3.11
+        run: uv python install 3.11
+
+      - name: Install dependencies
+        run: uv sync --python 3.11 --extra dev --extra dashboard
+
+      # Real CLI and gateway as child processes, no model calls. Tests marked `model` skip as BLOCKED by login; -rs lists them.
+      - name: Run end-to-end scenarios
+        run: uv run pytest tests/e2e -m "e2e or model" -q -rs --basetemp=e2e-tmp
+
+      - name: Keep the gateway logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-logs-${{ matrix.os }}
+          path: e2e-tmp/**/*.log
+          if-no-files-found: ignore

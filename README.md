@@ -164,8 +164,14 @@ uv run veilgate init
 ### 2. Adopt Existing MCP Configurations
 Instantly migrate existing Claude Desktop, Cursor, or Cline MCP configs into Veilgate:
 ```bash
-uv run veilgate adopt --client claude-desktop
+uv run veilgate adopt --client claude
 ```
+
+**Claude Code:** run it from the project folder; it rewires that project's `.mcp.json` (or pass `--mcp-json`):
+```bash
+uv run veilgate adopt --client claude-code
+```
+Only the project file is rewired. Servers that Claude Code also has in its **user** scope or its **local** scope (both live in `~/.claude.json`, or `$CLAUDE_CONFIG_DIR/.claude.json`) are read, never edited: `adopt` lists each as `UNPROTECTED`, because Claude Code still starts them without Veilgate. To protect one, move it into the project `.mcp.json` and run `adopt` again. A `veilgate` server in the local scope would take precedence over the project entry (local, then project, then user, per Claude Code's documentation); `adopt` warns about it. Claude Code asks you to approve a new project server the first time it starts in that project (`claude mcp get veilgate` shows `Pending approval` until then); a non-interactive `claude -p` loads project servers without asking, per the same documentation. Checked against Claude Code 2.1.316 on Windows. **Not scanned, and not protected by `adopt`:** Claude Code's managed servers (`managed-mcp.json`, `managedMcpServers`), servers provided by plugins, and claude.ai connectors. Any of them can reach the model without Veilgate, so `adopt` ends its Claude Code report with a `NOT SCANNED` line naming them; check them in Claude Code itself (`/mcp`).
 
 ### 3. Run the Veilgate Firewall Proxy
 Start the proxy gateway in foreground mode:
@@ -178,7 +184,7 @@ Start the local review and monitoring dashboard:
 ```bash
 uv run veilgate dashboard --config policy.yaml --port 8765
 ```
-Open **`http://localhost:8765`** in your browser.
+The command opens your browser with a one-time launch code that the page exchanges for a session token, so there is nothing to copy; a page opened without it cannot read or decide approvals. Use `--no-browser` to print the one-time launch URL instead.
 
 ---
 
@@ -200,6 +206,14 @@ Veilgate treats egress and unallowed tools with zero trust. Whenever an agent at
 
 > [!NOTE]
 > All pending requests enforce a configurable fail-closed timeout (default: `120s`). If an approval expires without user intervention, Veilgate automatically denies the call.
+
+### Who can approve
+
+Every decision, from the dashboard, the desktop companion (`veilgate.desktop_approvals`) or the gateway's own popup, is **signed** with a per-install approval key and the gateway honours only a decision that is signed, made before the request expired, and made on exactly the request it holds (tool, session, arguments hash and expiry). A request is decided once. The key lives in the OS keyring (service `veilgate-approvals`), or in a file readable only by your account (`VEILGATE_APPROVAL_KEY_FILE`, default next to the vault key) when no keyring is usable; the file is checked every time it is loaded and a key file that is not restricted to your account is refused, never used (delete it to get a new key); the gateway, dashboard and companion find it themselves.
+
+This stops other users, web pages, and local processes that cannot read the key from approving a call, including by writing into the SQLite file. **It does not stop a process running as your own OS user:** it can read the keyring entry or key file and sign a decision. That includes an AI agent that has shell or file access under your account.
+
+The same boundary covers the policy files: `policy.yaml` and `policy.learned.yaml` are ordinary files protected only by filesystem permissions, so anything that can write them (you, or a process running as you) can change what needs approval. Keep them where only your account can write.
 
 ---
 

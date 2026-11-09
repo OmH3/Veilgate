@@ -4,17 +4,45 @@ Asserts that when the Veilgate Gateway server runs in standard stdio mode:
 1. Every single line emitted to stdout is a 100% valid, parseable JSON-RPC frame.
 2. Zero application logs, debug messages, warnings, or stray prints leak to stdout.
 3. All structured operational and security logging is routed strictly to stderr.
+
+Bounded and self-cleaning (tracked as T18, W9, 2026-11-05):
+- The gateway's stderr is drained by a thread while it runs. It used to be read only at the end; a pipe holds about 4 KB, the startup banner is
+  box-drawing characters (3 bytes each in UTF-8) and a fastmcp "update available" box tipped it over, so the gateway blocked writing a log line
+  and the test waited for its answer forever (a full `pytest tests` never finished).
+- Every read from the gateway has a time limit (it takes 8 to 18 s to answer the first request here), and the process is always killed and reaped.
+- The gateway never touches the real OS keyring: its approval key goes to a key file in tmp_path (the fixture in tests/conftest.py only stubs the
+  keyring inside the pytest process; a child process would have reached, and created an entry in, the real credential store).
 """
 
 import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
+from typing import IO
 
+import pytest
 import yaml
 
+READ_TIMEOUT_SECONDS = 90.0
+EXIT_TIMEOUT_SECONDS = 10.0
 
+
+def read_line(stream: IO[str], what: str, stderr_lines: list[str]) -> str:
+    """One line from the gateway's stdout, or fail with the tail of its stderr when it does not answer in time."""
+    box: list[str] = []
+    reader = threading.Thread(target=lambda: box.append(stream.readline()), daemon=True)
+    reader.start()
+    reader.join(READ_TIMEOUT_SECONDS)
+    if not box:
+        tail = "".join(stderr_lines[-15:])
+        pytest.fail(f"No {what} from the gateway within {READ_TIMEOUT_SECONDS:.0f} s. Its stderr ends with:\n{tail}")
+    assert box[0], f"Gateway closed stdout without sending {what}"
+    return box[0]
+
+
+@pytest.mark.e2e
 def test_stdio_transport_purity(tmp_path: Path) -> None:
     """Spawn veilgate gateway via stdio and verify zero log leakage to stdout."""
     db_file = tmp_path / "veilgate_purity.db"
@@ -37,6 +65,7 @@ def test_stdio_transport_purity(tmp_path: Path) -> None:
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     env["VEILGATE_DB_PATH"] = str(db_file.resolve())
+    env["PYTHON_KEYRING_BACKEND"] = "keyring.backends.fail.Keyring"  # no real keyring in the child: the approval key goes to the key file the fixture set
 
     cmd = [
         sys.executable,
@@ -59,6 +88,13 @@ def test_stdio_transport_purity(tmp_path: Path) -> None:
         env=env,
         bufsize=1,
     )
+    assert process.stdin is not None
+    assert process.stdout is not None
+    assert process.stderr is not None
+
+    stderr_lines: list[str] = []
+    stderr_pump = threading.Thread(target=lambda: stderr_lines.extend(iter(process.stderr.readline, "")), daemon=True)  # type: ignore[union-attr]
+    stderr_pump.start()
 
     try:
         # 1. Send MCP initialize JSON-RPC request
@@ -75,16 +111,11 @@ def test_stdio_transport_purity(tmp_path: Path) -> None:
                 },
             },
         }
-        assert process.stdin is not None
-        assert process.stdout is not None
-        assert process.stderr is not None
-
         process.stdin.write(json.dumps(init_req) + "\n")
         process.stdin.flush()
 
         # 2. Read first response line from stdout
-        init_response_raw = process.stdout.readline()
-        assert init_response_raw, "Gateway closed stdout without sending initialize response"
+        init_response_raw = read_line(process.stdout, "initialize response", stderr_lines)
 
         # Purity check: must parse as valid JSON
         init_response = json.loads(init_response_raw.strip())
@@ -113,8 +144,7 @@ def test_stdio_transport_purity(tmp_path: Path) -> None:
         process.stdin.flush()
 
         # 5. Read tools/list response line
-        list_response_raw = process.stdout.readline()
-        assert list_response_raw, "Gateway closed stdout without sending tools/list response"
+        list_response_raw = read_line(process.stdout, "tools/list response", stderr_lines)
 
         # Purity check: must parse as valid JSON
         list_response = json.loads(list_response_raw.strip())
@@ -142,8 +172,7 @@ def test_stdio_transport_purity(tmp_path: Path) -> None:
         process.stdin.flush()
 
         # Read tools/call response line
-        call_response_raw = process.stdout.readline()
-        assert call_response_raw, "Gateway closed stdout without sending tools/call response"
+        call_response_raw = read_line(process.stdout, "tools/call response", stderr_lines)
 
         # Purity check: must parse as valid JSON
         call_response = json.loads(call_response_raw.strip())
@@ -153,21 +182,22 @@ def test_stdio_transport_purity(tmp_path: Path) -> None:
         assert "content" in call_response["result"]
 
     finally:
-        # Graceful shutdown: close stdin then terminate
+        # Graceful shutdown: close stdin, ask it to stop, and always end with a dead, reaped process (never a leftover gateway)
         try:
-            if process.stdin and not process.stdin.closed:
+            if not process.stdin.closed:
                 process.stdin.close()
         except OSError:
             pass
-
+        process.terminate()
         try:
-            process.terminate()
-            stdout_rem, stderr_rem = process.communicate(timeout=5)
-        except Exception:
+            process.wait(timeout=EXIT_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
             process.kill()
-            stdout_rem, stderr_rem = process.communicate()
+            process.wait(timeout=EXIT_TIMEOUT_SECONDS)
+        stderr_pump.join(EXIT_TIMEOUT_SECONDS)
 
     # 6. Strict Assertion: Every single non-empty line received on stdout was valid JSON
+    stdout_rem = process.stdout.read()
     if stdout_rem:
         for line in stdout_rem.strip().splitlines():
             line_str = line.strip()
@@ -177,5 +207,9 @@ def test_stdio_transport_purity(tmp_path: Path) -> None:
                 assert "jsonrpc" in parsed or "method" in parsed
 
     # 7. Verification that logging took place on stderr, not stdout
+    stderr_rem = "".join(stderr_lines)
     assert stderr_rem, "Expected structured logs on stderr during gateway startup and execution"
     assert "veilgate" in stderr_rem.lower()
+
+    # 8. The gateway kept its approval key in the test's own key file: it never used (or wrote to) the real keyring
+    assert Path(env["VEILGATE_APPROVAL_KEY_FILE"]).exists()
