@@ -1,8 +1,9 @@
 """Performance and latency overhead benchmarks for Veilgate pipeline components.
 
-Asserts enterprise SLAs:
-1. Schema compaction & discovery: < 15ms for 45 tools.
-2. Tokenization & minimization cached throughput: p95 latency < 5ms.
+Local regression thresholds, not measured production SLAs:
+1. Pre-ingested synthetic catalog: mean < 15ms for 45 tools.
+2. Warm repeated-payload minimization: p95 < 20ms.
+Neither test measures end-to-end external MCP transport overhead.
 """
 
 import time
@@ -83,9 +84,9 @@ async def test_benchmark_catalog_discovery_overhead(
         mean_ms = float(np.mean(timings))
         p95_ms = float(np.percentile(timings, 95))
 
-        # Assert SLA (< 15ms mean discovery latency)
+        # Local regression threshold (< 15ms mean discovery latency).
         assert len(tools) > 0
-        assert mean_ms < 15.0, f"Discovery mean latency {mean_ms:.2f}ms exceeded 15ms SLA"
+        assert mean_ms < 15.0, f"Discovery mean latency {mean_ms:.2f}ms exceeded 15ms regression threshold"
     finally:
         if hasattr(db_manager, "close"):
             await db_manager.close()
@@ -96,7 +97,7 @@ async def test_benchmark_minimizer_p95_latency(
     tmp_path: Path,
     bench_policy: VeilgatePolicy,
 ) -> None:
-    """Benchmark tokenization and bloat dropping to verify p95 < 20ms in un-cached mode."""
+    """Benchmark warm repeated-payload minimization against a 20ms regression threshold."""
     settings = VeilgateSettings(db_path=tmp_path / "bench_min.db")
     pipeline, db_manager = await create_gateway_pipeline(settings, policy=bench_policy)
 
@@ -147,8 +148,8 @@ async def test_benchmark_minimizer_p95_latency(
         mean_ms = float(np.mean(timings))
         p95_ms = float(np.percentile(timings, 95))
 
-        # Assert SLA: p95 latency < 20.0ms on disk I/O without in-memory caching
-        assert p95_ms < 20.0, f"Minimizer p95 latency {p95_ms:.2f}ms exceeded 20.0ms SLA"
+        # Local regression threshold; repeated values can use in-memory caches.
+        assert p95_ms < 20.0, f"Minimizer p95 latency {p95_ms:.2f}ms exceeded 20.0ms regression threshold"
     finally:
         if hasattr(db_manager, "close"):
             await db_manager.close()

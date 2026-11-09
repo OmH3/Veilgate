@@ -59,6 +59,17 @@ class AclService:
                 matched_layer=PolicyLayer.USER,
             )
 
+        # Any matching explicit deny wins, regardless of rule order or grants.
+        # To request review instead, use allow=True with require_approval=True.
+        for tool_rule in self.policy.tools:
+            if not tool_rule.allow and fnmatch.fnmatch(qualified.lower(), tool_rule.match.lower()):
+                return AclDecision(
+                    decision="DENY",
+                    reason=ReasonCode.TOOL_NOT_ALLOWED,
+                    matched_rule=tool_rule.match,
+                    matched_layer=PolicyLayer.USER,
+                )
+
         # 2. Check interactive / learned policy grants
         for grant in self.policy.learned_grants:
             if fnmatch.fnmatch(qualified.lower(), grant.pattern.lower()):
@@ -84,21 +95,6 @@ class AclService:
         # 4. Match against user policy tool rules (in order of definition)
         for tool_rule in self.policy.tools:
             if fnmatch.fnmatch(qualified.lower(), tool_rule.match.lower()):
-                if not tool_rule.allow:
-                    # If tool is egress, ask developer for approval rather than silent deny
-                    if self._is_egress_tool(ref, catalog_entry, tool_rule=tool_rule):
-                        return AclDecision(
-                            decision="REQUIRE_APPROVAL",
-                            reason=ReasonCode.EGRESS_APPROVAL_REQUIRED,
-                            matched_rule=tool_rule.match,
-                            matched_layer=PolicyLayer.USER,
-                        )
-                    return AclDecision(
-                        decision="DENY",
-                        reason=ReasonCode.TOOL_NOT_ALLOWED,
-                        matched_rule=tool_rule.match,
-                        matched_layer=PolicyLayer.USER,
-                    )
                 if tool_rule.require_approval:
                     return AclDecision(
                         decision="REQUIRE_APPROVAL",

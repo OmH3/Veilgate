@@ -33,7 +33,9 @@ detectors:
     token_type: "PHONE"
     sensitivity: "PII_MEDIUM"
     action: "TOKENIZE"
-    pattern: "^\\+?[1-9]\\d{1,14}$|^\\(?\\d{3}\\)?[\\s.-]?\\d{3}[\\s.-]?\\d{4}$"
+    # Conservative text detection: international +10..15 digits, or a ten-digit
+    # national form. A bare short integer is not a phone number.
+    pattern: "^(?:\\+[1-9]\\d{9,14}|\\(?\\d{3}\\)?[\\s.-]?\\d{3}[\\s.-]?\\d{4})$"
     allowed_sinks: "trusted_read"
     allow_external_egress: false
 

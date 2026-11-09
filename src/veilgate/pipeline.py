@@ -1,5 +1,6 @@
 """Central FirewallPipeline orchestrating discovery, access control, taint, and egress minimization."""
 
+import asyncio
 import json
 import time
 from collections.abc import Mapping
@@ -8,12 +9,14 @@ from typing import Any
 from ulid import ULID
 
 from veilgate.config.constants import ReasonCode
+from veilgate.config.policy_models import UpstreamSpec
 from veilgate.exceptions.types import (
     ApprovalDeniedError,
     ApprovalTimeoutError,
     TaintViolationError,
     ToolNotAllowedError,
     ToolQuarantinedError,
+    UpstreamError,
 )
 from veilgate.repositories.catalog_repo import CatalogRepository
 from veilgate.repositories.session_repo import SessionRepository
@@ -100,9 +103,17 @@ class FirewallPipeline:
             await self.sessions.create_or_touch(session.session_id, transport=session.transport.value)
             self._known_sessions.add(session.session_id)
 
-        # 1. Ingest tools from configured upstreams
-        for upstream in self.upstreams.policy.upstreams:
-            raw_tools = await self.upstreams.list_tools_from_upstream(upstream)
+        # 1. Ingest tools from configured upstreams. Each upstream is probed on its own and at the same time: one that fails is
+        # recorded as unavailable (log, audit, status tool) while the others keep serving. A failure never routes around the
+        # gateway: the only way to an upstream is its policy entry.
+        configured = self.upstreams.policy.upstreams
+        for stale in set(self.upstreams.health) - {u.id for u in configured}:
+            self.upstreams.mark_up(stale)
+        for upstream, raw_tools, error in await asyncio.gather(*(self._probe_upstream(u) for u in configured)):
+            if error is not None:
+                await self._note_upstream_failure(upstream.id, error, session, tool=None, outage=True)
+                continue
+            await self._note_upstream_up(upstream.id, session)
             for tool_data in raw_tools:
                 await self.catalog_svc.ingest_tool(
                     server_id=upstream.id,
@@ -149,6 +160,14 @@ class FirewallPipeline:
                 },
             })
 
+        # 5b. Make unavailable upstreams visible to the client
+        if self.upstreams.unavailable():
+            compacted.append({
+                "name": "veilgate_status",
+                "description": "List the upstream servers that are unavailable right now and why. Their tools cannot be used until they recover.",
+                "inputSchema": {"type": "object", "properties": {}},
+            })
+
         # 6. Audit discovery (deduplicate identical back-to-back LIST state per session)
         list_state = (len(compacted), is_search_active)
         if self._last_list_audit_state.get(session.session_id) != list_state:
@@ -189,6 +208,8 @@ class FirewallPipeline:
             return await self._handle_meta_search(args_dict, session)
         if tool_name == "veilgate_expand":
             return await self._handle_meta_expand(args_dict, session)
+        if tool_name == "veilgate_status":
+            return self._handle_meta_status()
 
         ref = ToolRef.parse(tool_name)
         catalog_entry = await self.catalog_repo.get_tool(ref.qualified)
@@ -259,11 +280,20 @@ class FirewallPipeline:
         forwarding_args = await self.taint.rehydrate(args_dict, taint_plan)
 
         # 4. Upstream Execution
-        raw_result = await self.upstreams.call_upstream_tool(
-            server_id=ref.server,
-            tool_name=ref.tool,
-            arguments=forwarding_args,
-        )
+        try:
+            raw_result = await self.upstreams.call_upstream_tool(
+                server_id=ref.server,
+                tool_name=ref.tool,
+                arguments=forwarding_args,
+            )
+        except UpstreamError as e:
+            # Only an outage marks the server unavailable; an error the server answered with (a failed tool) does not.
+            await self._note_upstream_failure(
+                ref.server, e, session, tool=ref.tool,
+                outage=e.reason in (ReasonCode.UPSTREAM_UNAVAILABLE, ReasonCode.UPSTREAM_TIMEOUT),
+            )
+            raise
+        await self._note_upstream_up(ref.server, session)
 
         # 5. Egress Minimization & Tokenization
         raw_payload = raw_result.get("structured_content") or raw_result.get("content") or {}
@@ -302,6 +332,55 @@ class FirewallPipeline:
         logger.info(f"SUCCESS | step=on_call_tool | session={session.session_id} | tool={ref.qualified}")
 
         return minimized
+
+    async def _probe_upstream(self, upstream: UpstreamSpec) -> tuple[UpstreamSpec, list[dict[str, Any]], UpstreamError | None]:
+        """List one upstream's tools; a failure is returned, not raised, so the other upstreams are not affected."""
+        try:
+            return upstream, await self.upstreams.list_tools_from_upstream(upstream), None
+        except UpstreamError as e:
+            return upstream, [], e
+
+    async def _note_upstream_failure(
+        self,
+        server_id: str,
+        error: UpstreamError,
+        session: SessionContext,
+        tool: str | None,
+        outage: bool,
+    ) -> None:
+        """Log every failure; audit every failed call and each new outage; remember outages for the status tool."""
+        new_outage = self.upstreams.mark_down(server_id, error) if outage else False
+        logger.warning(f"{error.reason.value} | server={server_id} | tool={tool or '-'} | {error.safe_message}")
+        if new_outage or tool is not None:
+            await self.audit.record(
+                kind="UPSTREAM",
+                session=session,
+                qualified_ref=f"{server_id}.{tool}" if tool else None,
+                reason=error.reason,
+                details={"server": server_id, "state": "unavailable" if outage else "error", "detail": error.safe_message[:200]},
+            )
+
+    async def _note_upstream_up(self, server_id: str, session: SessionContext) -> None:
+        """If the upstream was down, log and audit that it recovered."""
+        if self.upstreams.mark_up(server_id):
+            logger.info(f"RECOVERED | server={server_id} | upstream is available again")
+            await self.audit.record(
+                kind="UPSTREAM",
+                session=session,
+                reason=ReasonCode.OK,
+                details={"server": server_id, "state": "recovered"},
+            )
+
+    def _handle_meta_status(self) -> MinimizedResult:
+        """Execute veilgate_status: which upstreams are unavailable, why, and since when."""
+        down = self.upstreams.unavailable()
+        lines = [f"{h.id}: {h.reason.value} since {h.since} ({h.detail})" for h in down] or ["All upstream servers are available."]
+        return MinimizedResult(
+            content=[{"type": "text", "text": "\n".join(lines)}],
+            structured_content={"unavailable": [h.model_dump(mode="json") for h in down]},
+            tokens_before=0,
+            tokens_after=10,
+        )
 
     async def _handle_meta_search(
         self, args: dict[str, Any], session: SessionContext

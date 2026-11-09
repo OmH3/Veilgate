@@ -8,9 +8,11 @@ from typing import Any
 
 from veilgate.config.constants import (
     EMAIL_TOKEN_DOMAIN,
+    EMAIL_TOKEN_REGEX,
     TOKEN_PREFIX,
-    TOKEN_SUFFIX,
+    TOKEN_REGEX,
     URL_TOKEN_PREFIX,
+    URL_TOKEN_REGEX,
 )
 from veilgate.config.policy_models import (
     FieldAction,
@@ -31,6 +33,7 @@ from veilgate.services.models import (
 )
 from veilgate.services.tokenizer_service import TokenizerService
 from veilgate.utils.logging_utils import setup_logger
+from veilgate.utils.pii_patterns import SSN_SHAPED_RE
 
 logger = setup_logger("veilgate.services.minimizer_service")
 
@@ -64,7 +67,7 @@ _INLINE_FALLBACK_PATTERNS: list[tuple[re.Pattern[str], str, SensitivityClass, Si
         True,
     ),
     (
-        re.compile(r"(?<!\w)\d{3}-\d{2}-\d{4}(?!\w)"),
+        SSN_SHAPED_RE,
         "SSN",
         SensitivityClass.PII_HIGH,
         SinkMacro.NONE,
@@ -85,6 +88,20 @@ _INLINE_FALLBACK_PATTERNS: list[tuple[re.Pattern[str], str, SensitivityClass, Si
         False,
     ),
 ]
+
+
+# "label: value" / "label=value" inside free text, on one line. See the value-boundary rules in the method below.
+_LABEL_SEPARATOR = re.compile(r"""(?<![\w.-])([A-Za-z][\w.-]*)["']?[ \t]*[:=][ \t]*""")
+# A quoted value is only treated as quoted when its closing quote is the last non-space character of the line
+_QUOTED_VALUE = re.compile(r"""(?:"[^"\n]+"|'[^'\n]+')(?=[ \t\r]*(?:\n|\Z))""")
+
+
+def _is_exactly_one_token(value: str) -> bool:
+    """True only when the whole value is one valid Veilgate token (standard, email or URL form).
+
+    A value that merely starts or ends like a token is not one, so text around a real token is still scanned.
+    """
+    return any(token.fullmatch(value) for token in (TOKEN_REGEX, EMAIL_TOKEN_REGEX, URL_TOKEN_REGEX))
 
 
 class MinimizerService:
@@ -164,6 +181,10 @@ class MinimizerService:
                 payload_json=json.dumps(dropped_stash),
             )
             stash_id = stash_rec.stash_id
+            if stash_id != pre_stash_id:
+                # Deduplication may return an older persisted record. Rewrite
+                # generated references, not the user's arbitrary field values.
+                self._replace_stash_hints(processed, pre_stash_id, stash_id)
 
         # Render content block (unwrap MCP TextContent list, or use Markdown table when homogeneous dict list meets table_threshold)
         is_mcp_text_content_list = (
@@ -200,6 +221,43 @@ class MinimizerService:
             integrity_lowered=False,
         )
 
+    @staticmethod
+    def _replace_stash_hints(node: Any, old_id: str, canonical_id: str) -> None:
+        """Ensure every generated expansion hint names the persisted record."""
+        old_call = f"Call veilgate_expand(stash_id='{old_id}')"
+        new_call = f"Call veilgate_expand(stash_id='{canonical_id}')"
+
+        def rewrite_text(value: str) -> str:
+            if old_call not in value:
+                return value
+            # Tool text can itself contain a JSON document with array notes.
+            # Update its structured stash_id as well as its human-readable hint.
+            try:
+                embedded = json.loads(value)
+            except (ValueError, TypeError):
+                return value.replace(old_call, new_call)
+            if isinstance(embedded, (dict, list)):
+                MinimizerService._replace_stash_hints(embedded, old_id, canonical_id)
+                return json.dumps(embedded)
+            return value.replace(old_call, new_call)
+
+        if isinstance(node, dict):
+            # compact_array_payload creates this specific note structure.
+            if (node.get("stash_id") == old_id and "_note" in node
+                    and isinstance(node.get("hint"), str) and old_call in node["hint"]):
+                node["stash_id"] = canonical_id
+            for key, value in node.items():
+                if isinstance(value, str):
+                    node[key] = rewrite_text(value)
+                else:
+                    MinimizerService._replace_stash_hints(value, old_id, canonical_id)
+        elif isinstance(node, list):
+            for index, value in enumerate(node):
+                if isinstance(value, str):
+                    node[index] = rewrite_text(value)
+                else:
+                    MinimizerService._replace_stash_hints(value, old_id, canonical_id)
+
     async def _process_dict(
         self,
         node: dict[str, Any],
@@ -213,13 +271,14 @@ class MinimizerService:
     ) -> None:
         """Process dictionary keys and values recursively."""
         # Tabular SQL result set normalization (e.g. DuckDB/MotherDuck {"columns": [...], "rows": [[...]]})
-        if (
+        is_tabular_result = (
             "columns" in node
             and "rows" in node
             and isinstance(node["columns"], list)
             and isinstance(node["rows"], list)
             and all(isinstance(c, str) for c in node["columns"])
-        ):
+        )
+        if is_tabular_result:
             cols: list[str] = list(node["columns"])
             new_rows: list[Any] = []
             kept_cols: list[str] | None = None
@@ -245,19 +304,19 @@ class MinimizerService:
                 node["columns"] = kept_cols
             node["rows"] = new_rows
 
-        keys = [k for k in node if k not in ("columns", "rows") or not isinstance(node.get("rows"), list)]
+        # Only skip rows already processed by the SQL normalization above.
+        # An ordinary {"rows": [...]} document still needs recursive protection
+        # and array compaction, just like a list under any other field name.
+        keys = [k for k in node if not is_tabular_result or k not in ("columns", "rows")]
         tool_policy = next((t for t in self.policy.tools if fnmatch.fnmatch(ref.qualified.lower(), t.match.lower())), None)
 
         for key in keys:
             current_path = f"{path}.{key}"
             val = node[key]
 
-            # Idempotency guard: never re-tokenize an already minted Veilgate token
-            if isinstance(val, str) and (
-                (val.startswith(TOKEN_PREFIX) and val.endswith(TOKEN_SUFFIX))
-                or val.endswith(f"@{EMAIL_TOKEN_DOMAIN}")
-                or val.startswith(URL_TOKEN_PREFIX)
-            ):
+            # Idempotency guard: never re-tokenize an already minted Veilgate token. Only a value that IS one valid token is skipped;
+            # a string that merely starts or ends like a token is scanned like any other text.
+            if isinstance(val, str) and _is_exactly_one_token(val):
                 continue
 
             # 1. Bloat dropping check & user flat drop keywords
@@ -464,6 +523,99 @@ class MinimizerService:
                     stash[current_path] = list(val)
                     node[key], _ = self.compactor.compact_array_payload(val, stash_id=stash_id_hint)
 
+    async def _redact_labelled_secrets(
+        self,
+        text: str,
+        current_path: str,
+        ref: ToolRef,
+        session: SessionContext,
+        event_id: str,
+        transforms: list[TransformRecord],
+    ) -> str:
+        """Tokenize the value in "label: value" / "label=value" text when the label is a secret-class key stem.
+
+        The stems that tokenize a dict key (password, api_key, ...) are applied to a label inside free text, so
+        "wifi_password: hunter2" in a list item or note is treated like {"wifi_password": "hunter2"}.
+
+        Value boundaries. Where the end of a value is ambiguous it is extended, never cut: a password may contain
+        ", name=value", "; label: text", "&name=value" or a quote, and the text alone cannot say where it ends.
+          * the label is the word right before the separator and must contain a secret-class stem (same matching as a dict key);
+          * an unquoted value runs to the end of the line;
+          * a quoted value ("..." or '...') is masked between its quotes, and the quotes are kept, only when the closing quote
+            is the last non-space character of the line; otherwise the whole rest of the line, quotes included, is the value
+            (so `"abc" def"`, `"abc", def` and an escaped quote cannot leak a tail);
+          * trailing spaces, tabs and carriage returns are not part of the value; a value never crosses a newline;
+          * an empty value, empty quotes, a value that is exactly one existing token, and any text inside a token are left alone.
+            A value that merely starts or ends like a token is still masked: a secret must not hide behind a token-looking prefix.
+        Over-masking (everything after a secret label on the same line) is accepted rather than leaving part of a password
+        in clear. Quote the whole rest of the line to keep a clean quoted value.
+
+        The rules are the secret-class ones of the loaded packs, or the built-in defaults when no pack rule is loaded, exactly
+        as for a dict key, so a label in text is masked when the same dict key would be.
+        """
+        secret_rules: list[tuple[list[str], str, SensitivityClass, str, bool, bool]]
+        if self.policy.loaded_sensitive_keys:
+            secret_rules = [
+                (r.stems, r.token_type, r.sensitivity, r.allowed_sinks, r.allow_external_egress, r.format_preserving)
+                for r in self.policy.loaded_sensitive_keys
+                if r.sensitivity == SensitivityClass.SECRET
+            ]
+        else:
+            secret_rules = [
+                (stems, t_type, sens, sinks, False, fmt)
+                for stems, t_type, sens, sinks, fmt in DEFAULT_SENSITIVE_KEY_STEMS
+                if sens == SensitivityClass.SECRET
+            ]
+        parts: list[str] = []
+        copied_to = 0
+        position = 0
+        token_spans = [m.span() for m in TOKEN_REGEX.finditer(text)]  # "<vg:API_KEY:ID>" holds a label-looking "API_KEY:"
+        span_index = 0
+        while (match := _LABEL_SEPARATOR.search(text, position)) is not None:
+            position = match.end()  # a value is only read for a secret label, so the scan stays linear
+            while span_index < len(token_spans) and token_spans[span_index][1] <= match.start(1):
+                span_index += 1
+            if span_index < len(token_spans) and token_spans[span_index][0] <= match.start(1):
+                position = token_spans[span_index][1]
+                continue
+            rule = next((r for r in secret_rules if evaluate_operator("key_stem", match.group(1), {"stems": r[0]})), None)
+            if rule is None:
+                continue
+            start = match.end()
+            quoted = _QUOTED_VALUE.match(text, start)
+            if quoted:
+                start, end = start + 1, quoted.end() - 1
+            else:
+                line_end = text.find("\n", start)
+                end = len(text) if line_end < 0 else line_end
+                while end > start and text[end - 1] in " \t\r":
+                    end -= 1
+            value = text[start:end]
+            if not value or value in ('""', "''"):
+                continue
+            if _is_exactly_one_token(value):
+                position = end
+                continue
+            _stems, token_type, sensitivity, sinks, egress, format_preserving = rule
+            token_str = await self.tokenizer.tokenize(
+                raw_value=value,
+                token_type=token_type,
+                origin_ref=ref,
+                origin_path=current_path,
+                session=session,
+                event_id=event_id,
+                allowed_sinks=SinkMacro(sinks) if hasattr(SinkMacro, str(sinks).upper()) else SinkMacro.TRUSTED_READ,
+                allow_external_egress=egress,
+                format_preserving=format_preserving,
+                sensitivity=sensitivity,
+            )
+            parts.append(text[copied_to:start])
+            parts.append(token_str)
+            copied_to = position = end
+            transforms.append(TransformRecord(json_path=current_path, action=FieldAction.TOKENIZE, token_type=token_type, reason="inline_labelled_secret"))
+        parts.append(text[copied_to:])
+        return "".join(parts)
+
     async def _redact_inline_free_text(
         self,
         text: str,
@@ -483,6 +635,8 @@ class MinimizerService:
 
         if " " not in updated and "\n" not in updated and ":" not in updated and "=" not in updated:
             return updated
+
+        updated = await self._redact_labelled_secrets(updated, current_path, ref, session, event_id, transforms)
 
         # Fast rejection gate: free text without >=2 digits, '@', or secret prefixes cannot match inline PII
         if not _INLINE_PII_FAST_GATE.search(updated):
@@ -571,7 +725,7 @@ class MinimizerService:
                 await self._process_dict(item, item_path, ref, session, event_id, transforms, stash, stash_id_hint)
             elif isinstance(item, list):
                 await self._process_list(item, item_path, ref, session, event_id, transforms, stash, stash_id_hint)
-            elif isinstance(item, str) and item.strip():
+            elif isinstance(item, str) and item.strip() and not _is_exactly_one_token(item):
                 stripped = item.strip()
                 matched = False
                 for full_re, _inline_re, detector in self._compiled_detectors:

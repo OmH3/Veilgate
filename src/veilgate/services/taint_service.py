@@ -12,7 +12,9 @@ from veilgate.config.constants import (
 )
 from veilgate.config.policy_models import (
     Capability,
+    DetectorSpec,
     PolicyLayer,
+    SensitivityClass,
     SinkMacro,
     UnlistedSinkPolicy,
     VeilgatePolicy,
@@ -28,6 +30,7 @@ from veilgate.services.models import (
     ToolRef,
 )
 from veilgate.utils.logging_utils import setup_logger
+from veilgate.utils.pii_patterns import SSN_SHAPED_RE
 from veilgate.utils.text_scan import detect_smuggled_tokens
 
 logger = setup_logger("veilgate.services.taint_service")
@@ -58,6 +61,13 @@ class TaintService:
             for d in self.policy.loaded_detectors
             if d.token_type.upper() in _RAW_EGRESS_GUARD_TYPES and not d.allow_external_egress
         ]
+        # Match the response minimizer's conservative SSN-shape fallback too;
+        # invalid/synthetic values must not receive asymmetric egress treatment.
+        self._raw_egress_detectors.append((SSN_SHAPED_RE, DetectorSpec(
+            id="ssn_shape_fallback", pattern=SSN_SHAPED_RE.pattern,
+            token_type="SSN", sensitivity=SensitivityClass.PII_HIGH,
+            allowed_sinks="none", allow_external_egress=False,
+        )))
 
     def scan_args_for_tokens(
         self, args: Mapping[str, Any], path_prefix: str = "$"
@@ -145,11 +155,16 @@ class TaintService:
     def _scan_raw_string(self, text: str, arg_path: str) -> list[TokenFinding]:
         """Check string for raw un-tokenized high-sensitivity secrets/PII."""
         results: list[TokenFinding] = []
+        seen: set[tuple[str, int, int]] = set()
         for inline_re, detector in self._raw_egress_detectors:
             for m in inline_re.finditer(text):
                 candidate = m.group(0)
                 if detector.validator and not evaluate_operator(detector.validator, candidate):
                     continue
+                identity = (detector.token_type.upper(), m.start(), m.end())
+                if identity in seen:
+                    continue
+                seen.add(identity)
                 results.append(
                     TokenFinding(
                         rendered="[REDACTED_RAW_PII]",
