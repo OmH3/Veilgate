@@ -15,9 +15,9 @@ def store(tmp_path):
     with sqlite3.connect(path) as conn:
         conn.execute("CREATE TABLE approvals (approval_id TEXT PRIMARY KEY, session_id TEXT, "
                      "qualified_ref TEXT, summary_json TEXT, requested_at TEXT, status TEXT, "
-                     "decided_at TEXT, decided_by TEXT, learned_grant TEXT)")
+                     "decided_at TEXT, decided_by TEXT, learned_grant TEXT, decision_sig TEXT)")
         now = datetime.now(UTC)
-        conn.execute("INSERT INTO approvals VALUES (?,?,?,?,?,'PENDING',NULL,NULL,NULL)",
+        conn.execute("INSERT INTO approvals VALUES (?,?,?,?,?,'PENDING',NULL,NULL,NULL,NULL)",
                      ("test", "session", "duckdb.query", json.dumps({"args": {"sql": "SELECT 1"},
                       "expires_at": (now + timedelta(seconds=120)).isoformat()}), now.isoformat()))
     return ApprovalStore(path)

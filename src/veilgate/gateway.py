@@ -1,7 +1,10 @@
 """FastMCP gateway server factory and lifecycle assembler."""
 
+from contextlib import asynccontextmanager
+
 from fastmcp import FastMCP
 
+from veilgate.approval_auth import DecisionSigner
 from veilgate.config.policy_loader import PolicyLoader
 from veilgate.config.policy_models import VeilgatePolicy
 from veilgate.config.settings import VeilgateSettings
@@ -65,7 +68,8 @@ async def create_gateway_pipeline(
     vault_repo = VaultRepository(db_manager, crypto)
     catalog_repo = CatalogRepository(db_manager)
     audit_repo = AuditRepository(db_manager)
-    approval_repo = ApprovalRepository(db_manager)
+    approval_signer = DecisionSigner.load()
+    approval_repo = ApprovalRepository(db_manager, signer=approval_signer)
     stash_repo = StashRepository(db_manager)
 
     # 5. Services
@@ -87,11 +91,13 @@ async def create_gateway_pipeline(
         approval_repo=approval_repo,
         policy_loader=loader,
         timeout_seconds=settings.approval_timeout_seconds,
+        signer=approval_signer,
     )
     audit_service = AuditService(audit_repo)
     upstream_registry = UpstreamRegistry(
         policy=resolved_policy,
         default_timeout_seconds=settings.upstream_timeout_seconds,
+        log_upstream_stderr=settings.log_upstream_stderr,
     )
 
     # 6. Pipeline
@@ -117,7 +123,14 @@ def create_gateway_server(
     pipeline: FirewallPipeline,
 ) -> FastMCP:
     """Create FastMCP server configured with the 4-layer Veilgate middleware stack."""
-    server = FastMCP(name="Veilgate")
+    @asynccontextmanager
+    async def lifespan(_server: FastMCP):
+        try:
+            yield
+        finally:
+            await pipeline.upstreams.aclose()
+
+    server = FastMCP(name="Veilgate", lifespan=lifespan)
     context_mw = ContextMiddleware()
     init_mw = InitMiddleware()
     discovery_mw = DiscoveryMiddleware(pipeline, context_mw.session_ctx)

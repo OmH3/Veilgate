@@ -22,7 +22,8 @@ def dashboard_client(tmp_path: Path) -> tuple[TestClient, DatabaseManager]:
     anyio.run(mgr.initialize)
 
     app = create_dashboard_app(mgr)
-    client = TestClient(app)
+    # The API needs the session token (see test_approval_auth.py for the unauthenticated cases)
+    client = TestClient(app, base_url="http://127.0.0.1", headers={"Authorization": f"Bearer {app.state.auth.session_token}"})
     return client, mgr
 
 

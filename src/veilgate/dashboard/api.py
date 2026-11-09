@@ -1,9 +1,12 @@
 """FastAPI REST controller for Veilgate Dashboard and Reviewer UI."""
 
+from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
+from veilgate.approval_auth import DecisionSigner, request_deadline
+from veilgate.dashboard.auth import require_auth
 from veilgate.dashboard.models import (
     ApprovalDecisionRequest,
     ApprovalListResponse,
@@ -17,12 +20,21 @@ from veilgate.repositories.audit_repo import AuditRepository
 from veilgate.repositories.db import DatabaseManager
 from veilgate.repositories.session_repo import SessionRepository
 
-router = APIRouter(prefix="/api/v1", tags=["Dashboard"])
+DASHBOARD_REVIEWER = "dashboard_reviewer"
+
+# Every route needs the session token: the approvals show tool arguments and the decision endpoint releases held calls
+router = APIRouter(prefix="/api/v1", tags=["Dashboard"], dependencies=[Depends(require_auth)])
 
 
 def get_db() -> DatabaseManager:
     """Dependency provider for database manager (overridden in app factory)."""
     raise NotImplementedError("get_db must be overridden by app.dependency_overrides")
+
+
+def get_signer(request: Request) -> DecisionSigner:
+    """Dependency provider for the approval-decision signer (kept on the app)."""
+    signer: DecisionSigner = request.app.state.signer
+    return signer
 
 
 @router.get(
@@ -123,7 +135,10 @@ async def list_approvals(
         "Submits an approval or denial decision for a paused tool call.\n"
         "If 'APPROVED_AND_SAVED' is selected, automatically persists the grant to policy.learned.yaml.\n\n"
         "### Validation Behavior\n"
-        "- Decision must be one of: APPROVED, APPROVED_AND_SAVED, or DENIED (otherwise 400)."
+        "- Requires the dashboard session token (otherwise 401).\n"
+        "- Decision must be one of: APPROVED, APPROVED_AND_SAVED, or DENIED (otherwise 400).\n"
+        "- A request is decided once: an already decided request answers 409, an expired one 410.\n"
+        "- The reviewer identity and the saved grant are set by the server (the tool being approved), not taken from the payload."
     ),
     response_model=DecisionResponse,
     response_description="Confirmation of recorded decision",
@@ -132,13 +147,17 @@ async def list_approvals(
     responses={
         200: {"description": "Decision successfully recorded"},
         400: {"description": "Invalid decision state"},
+        401: {"description": "Missing or wrong session token"},
         404: {"description": "Approval request not found"},
+        409: {"description": "Request already decided"},
+        410: {"description": "Request expired"},
     },
 )
 async def record_decision(
     approval_id: str,
     payload: ApprovalDecisionRequest,
     db: DatabaseManager = Depends(get_db),
+    signer: DecisionSigner = Depends(get_signer),
 ) -> DecisionResponse:
     """Submit approval decision."""
     if payload.decision not in ("APPROVED", "APPROVED_AND_SAVED", "DENIED"):
@@ -147,25 +166,33 @@ async def record_decision(
             detail="Decision must be APPROVED, APPROVED_AND_SAVED, or DENIED",
         )
 
-    repo = ApprovalRepository(db)
+    repo = ApprovalRepository(db, signer=signer)
     existing = await repo.get(approval_id)
     if not existing:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Approval request '{approval_id}' not found",
         )
+    if existing.status != "PENDING":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Approval request '{approval_id}' is already {existing.status}")
+    deadline = request_deadline(existing.summary_json)
+    if deadline is not None and datetime.now(UTC) > deadline:
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail=f"Approval request '{approval_id}' has expired")
 
-    await repo.decide(
+    # Who decided and what is saved are not the caller's to choose: an always-approve saves a grant for exactly this tool
+    recorded = await repo.decide(
         approval_id=approval_id,
         status=payload.decision,
-        decided_by=payload.decided_by,
-        learned_grant=payload.learned_grant,
+        decided_by=DASHBOARD_REVIEWER,
+        learned_grant=existing.qualified_ref if payload.decision == "APPROVED_AND_SAVED" else None,
     )
+    if not recorded:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Approval request '{approval_id}' was decided or expired meanwhile")
 
     return DecisionResponse(
         approval_id=approval_id,
         status=payload.decision,
-        decided_by=payload.decided_by,
+        decided_by=DASHBOARD_REVIEWER,
     )
 
 

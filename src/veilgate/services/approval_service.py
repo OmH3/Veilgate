@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from veilgate.approval_auth import DecisionSigner, request_deadline
 from veilgate.config.policy_loader import PolicyLoader
 from veilgate.config.policy_models import LearnedGrant
 from veilgate.repositories.approval_repo import ApprovalRepository
@@ -80,8 +81,11 @@ class ApprovalService:
         approval_repo: ApprovalRepository,
         policy_loader: PolicyLoader,
         timeout_seconds: int = 120,
+        signer: DecisionSigner | None = None,
     ) -> None:
         self.approval_repo: ApprovalRepository = approval_repo
+        # Approvals are honoured only when signed with the install's approval key (see approval_auth.py)
+        self.signer: DecisionSigner = signer or DecisionSigner.load()
         self.policy_loader: PolicyLoader = policy_loader
         self.timeout_seconds: int = timeout_seconds
 
@@ -96,6 +100,34 @@ class ApprovalService:
         except json.JSONDecodeError as e:
             logger.exception(f"ERROR | {type(e).__name__}: {e}")
             return False
+
+    def decision_rejection(self, record: ApprovalRecord, own_summary_json: str) -> str | None:
+        """Why a stored approval must not be honoured, or None when it is a valid decision on exactly the request this gateway made.
+
+        Checked in this order: the signature (a decision written by anything that does not hold the approval key, or moved or edited
+        after signing), the stored request still being the one this gateway wrote, and the decision arriving before the request expired.
+        """
+        if not self.signer.verify(record.model_dump()):
+            return "signature"
+        if record.summary_json != own_summary_json:
+            return "request_changed"
+        deadline = request_deadline(own_summary_json)
+        try:
+            late = deadline is not None and record.decided_at is not None and datetime.fromisoformat(record.decided_at) > deadline
+        except ValueError:
+            return "decided_at"
+        return "expired" if late else None
+
+    def _save_grant(self, pattern: str) -> None:
+        """Persist an 'allow always' grant to the learned policy."""
+        grant = LearnedGrant(
+            grant_id=f"grnt_{generate_crockford_token_id()}",
+            pattern=pattern,
+            token_type="APPROVED_GRANT",
+            created_at=datetime.now(UTC).isoformat(),
+        )
+        self.policy_loader.append_learned_grant(grant)
+        self.policy_loader.promote_learned_grants()
 
     async def decide_request(
         self,
@@ -114,26 +146,24 @@ class ApprovalService:
         elif normalized in ("2", "always", "allow always", "allow_always", "allow-always"):
             status = "APPROVED_AND_SAVED"
             learned_grant = qualified_ref
-            grant = LearnedGrant(
-                grant_id=f"grnt_{generate_crockford_token_id()}",
-                pattern=learned_grant,
-                token_type="APPROVED_GRANT",
-                created_at=datetime.now(UTC).isoformat(),
-            )
-            self.policy_loader.append_learned_grant(grant)
-            self.policy_loader.promote_learned_grants()
         else:
             status = "DENIED"
             learned_grant = None
 
         if record:
-            await self.approval_repo.decide(
+            recorded = await self.approval_repo.decide(
                 record.approval_id,
                 status=status,
                 decided_by=decided_by,
                 learned_grant=learned_grant,
             )
+            # Only a decision that was actually recorded (still pending, not expired) may save a permanent grant
+            if recorded and learned_grant:
+                self._save_grant(learned_grant)
             return await self.approval_repo.get(record.approval_id)
+
+        if learned_grant:
+            self._save_grant(learned_grant)
 
         return ApprovalRecord(
             approval_id=target,
@@ -185,7 +215,7 @@ class ApprovalService:
         """Create approval request bound to canonical args_hash and await reviewer decision via GUI modal or Dashboard."""
         args_hash = compute_args_hash(args)
         approval_id = f"appr_{generate_crockford_token_id()}"
-        summary_json = json.dumps({
+        own_summary_json = json.dumps({
             "tool": ref.qualified,
             "args_hash": args_hash,
             "args": dict(args),
@@ -196,7 +226,7 @@ class ApprovalService:
             approval_id=approval_id,
             session_id=session.session_id,
             qualified_ref=ref.qualified,
-            summary_json=summary_json,
+            summary_json=own_summary_json,
             reason=reason,
         )
 
@@ -217,13 +247,19 @@ class ApprovalService:
                 record = await self.approval_repo.get(approval_id)
                 if record and record.status != "PENDING":
                     if record.status in ("APPROVED", "APPROVED_AND_SAVED"):
+                        rejection = self.decision_rejection(record, own_summary_json)
+                        if rejection:
+                            logger.warning(f"DECISION_REJECTED | Approval {approval_id} for {ref.qualified}: {rejection} -> DENIED")
+                            rejected_by = f"decision_rejected:{rejection}"
+                            await self.approval_repo.decide(approval_id, status="DENIED", decided_by=rejected_by, override=True)
+                            return ApprovalDecision(approval_id=approval_id, status="DENIED", decided_by=rejected_by)
                         # TOCTOU verification (Attack A9 defense): verify args were not mutated after approval request
                         if not self.verify_args_hash(record, args):
                             logger.warning(
                                 f"TOCTOU_DETECTED | Approval {approval_id} args_hash mismatch for {ref.qualified} -> DENIED"
                             )
                             await self.approval_repo.decide(
-                                approval_id, status="DENIED", decided_by="toctou_args_hash_mismatch"
+                                approval_id, status="DENIED", decided_by="toctou_args_hash_mismatch", override=True
                             )
                             return ApprovalDecision(
                                 approval_id=approval_id,

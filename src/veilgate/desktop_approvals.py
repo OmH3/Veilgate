@@ -1,7 +1,8 @@
 """Desktop approval companion. Run in the human's interactive desktop session.
 
-This is a local development UI, not an authentication boundary. Protect the
-database and reviewer environment separately for adversarial deployments.
+Every decision is signed with the install's approval key (see approval_auth.py), loaded from the OS keyring or the user-only key file
+automatically, so nothing is copied by hand. The gateway ignores an approval that is not signed. The key protects against other users
+and against processes that cannot read it; a process running as the same OS user can read the key and is not stopped.
 """
 
 import argparse
@@ -11,11 +12,20 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from veilgate.approval_auth import ApprovalAuthError, DecisionSigner
+
 
 class ApprovalStore:
-    def __init__(self, path: Path, timeout: int = 120):
+    def __init__(self, path: Path, timeout: int = 120, signer: DecisionSigner | None = None):
         self.path = path.resolve()
         self.timeout = timeout
+        self._signer = signer
+
+    @property
+    def signer(self) -> DecisionSigner:
+        if self._signer is None:
+            self._signer = DecisionSigner.load()
+        return self._signer
 
     @contextmanager
     def connect(self):
@@ -52,12 +62,14 @@ class ApprovalStore:
             conn.execute("BEGIN IMMEDIATE")
             if self.deadline(row) <= datetime.now(UTC):
                 return False
+            decided_at = datetime.now(UTC).isoformat()
+            learned_grant = row["qualified_ref"] if decision == "APPROVED_AND_SAVED" else None
+            signature = self.signer.sign(row, decision, "desktop_reviewer", decided_at, learned_grant)
             result = conn.execute(
-                "UPDATE approvals SET status=?, decided_at=?, decided_by=?, learned_grant=? "
+                "UPDATE approvals SET status=?, decided_at=?, decided_by=?, learned_grant=?, decision_sig=? "
                 "WHERE approval_id=? AND status='PENDING' AND session_id=? "
                 "AND qualified_ref=? AND summary_json=? AND requested_at=?",
-                (decision, datetime.now(UTC).isoformat(), "desktop_reviewer",
-                 row["qualified_ref"] if decision == "APPROVED_AND_SAVED" else None,
+                (decision, decided_at, "desktop_reviewer", learned_grant, signature,
                  row["approval_id"], row["session_id"], row["qualified_ref"],
                  row["summary_json"], row["requested_at"]),
             )
@@ -132,7 +144,7 @@ def run_ui(store, preview=False):
             last_id = None
             display(None)
             status.set(f"{'Preview: ' if preview else ''}{decision if accepted else 'No decision applied'}")
-        except (sqlite3.Error, ValueError, OSError) as exc:
+        except (sqlite3.Error, ValueError, OSError, ApprovalAuthError) as exc:
             messagebox.showerror("Approval not saved", str(exc), parent=root)
 
     action_buttons = []
@@ -145,7 +157,7 @@ def run_ui(store, preview=False):
         if current is not None and not preview:
             try:
                 store.decide(current, "DENIED")
-            except (sqlite3.Error, ValueError, OSError):
+            except (sqlite3.Error, ValueError, OSError, ApprovalAuthError):
                 pass  # Failure to save denial never becomes an approval.
         root.destroy()
 

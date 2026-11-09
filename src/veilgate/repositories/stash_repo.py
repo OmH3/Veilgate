@@ -26,7 +26,11 @@ class StashRepository:
         """Cache dropped non-sensitive payload fields."""
         payload_key = (session_id, qualified_ref, payload_json)
         if payload_key in self._payload_cache:
-            return self._payload_cache[payload_key]
+            cached = self._payload_cache[payload_key]
+            if datetime.fromisoformat(cached.expires_at) > datetime.now(UTC):
+                return cached
+            del self._payload_cache[payload_key]
+            self._cache.pop((cached.stash_id, session_id), None)
 
         now = datetime.now(UTC)
         expires_at = (now + timedelta(seconds=ttl_seconds)).isoformat()
@@ -57,7 +61,10 @@ class StashRepository:
         """Fetch unexpired stashed payload scoped strictly to session_id."""
         cache_key = (stash_id, session_id)
         if cache_key in self._cache:
-            return self._cache[cache_key]
+            cached = self._cache[cache_key]
+            if datetime.fromisoformat(cached.expires_at) > datetime.now(UTC):
+                return cached
+            del self._cache[cache_key]
 
         now = datetime.now(UTC).isoformat()
         async with self.db.connection() as conn:
@@ -84,4 +91,7 @@ class StashRepository:
                 (now,),
             )
             await conn.commit()
+            # A purge must not leave expired records available in memory.
+            self._cache.clear()
+            self._payload_cache.clear()
             return cursor.rowcount

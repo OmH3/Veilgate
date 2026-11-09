@@ -1,9 +1,11 @@
 """Unit tests for interactive egress tool approval and dev mode removal."""
 
-import pytest
-from pathlib import Path
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
+from veilgate.approval_auth import DecisionSigner
 from veilgate.config.constants import ReasonCode
 from veilgate.config.policy_loader import PolicyLoader
 from veilgate.config.policy_models import (
@@ -15,12 +17,12 @@ from veilgate.config.policy_models import (
 from veilgate.repositories.approval_repo import ApprovalRepository
 from veilgate.repositories.models import ApprovalRecord, CatalogEntryRecord
 from veilgate.services.acl_service import AclService
-from veilgate.services.approval_service import ApprovalService, compute_args_hash
+from veilgate.services.approval_service import ApprovalService
 from veilgate.services.models import SessionContext, ToolRef
 
 
-def test_acl_egress_tool_not_allowed_requires_approval() -> None:
-    """Verify that an egress tool matching allow: false requires human approval instead of silent deny."""
+def test_acl_explicit_deny_blocks_egress_without_approval() -> None:
+    """Explicit allow:false is a hard deny for egress and non-egress alike."""
     policy = VeilgatePolicy(
         tools=[
             ToolPolicySpec(match="mailer.*", allow=False),
@@ -30,7 +32,7 @@ def test_acl_egress_tool_not_allowed_requires_approval() -> None:
     acl = AclService(policy)
     session = SessionContext(session_id="test_ses")
 
-    # 1. Egress tool -> REQUIRE_APPROVAL
+    # 1. Egress tool -> DENY
     mailer_ref = ToolRef.parse("mailer_send_email")
     catalog_entry = CatalogEntryRecord(
         qualified_ref="mailer.send_email",
@@ -41,8 +43,8 @@ def test_acl_egress_tool_not_allowed_requires_approval() -> None:
         updated_at="2026-01-01T00:00:00Z",
     )
     decision = acl.decide(mailer_ref, session, catalog_entry)
-    assert decision.decision == "REQUIRE_APPROVAL"
-    assert decision.reason == ReasonCode.EGRESS_APPROVAL_REQUIRED
+    assert decision.decision == "DENY"
+    assert decision.reason == ReasonCode.TOOL_NOT_ALLOWED
 
     # 2. Non-egress tool -> DENY
     fs_ref = ToolRef.parse("fs_read")
@@ -62,7 +64,7 @@ def test_acl_egress_tool_not_allowed_requires_approval() -> None:
 def test_acl_learned_grant_allows_previously_approved_egress() -> None:
     """Verify that once a tool is approved-and-saved, subsequent calls are automatically ALLOWed."""
     policy = VeilgatePolicy(
-        tools=[ToolPolicySpec(match="mailer.*", allow=False)],
+        tools=[ToolPolicySpec(match="mailer.*", allow=True, require_approval=True)],
         learned_grants=[
             LearnedGrant(
                 grant_id="grnt_001",
@@ -87,19 +89,31 @@ async def test_approval_service_allow_always_persists_grant() -> None:
     repo = MagicMock(spec=ApprovalRepository)
     repo.create_request = AsyncMock()
 
-    # Simulate pending record updated to APPROVED_AND_SAVED
-    actual_hash = compute_args_hash({})
-    pending_record = ApprovalRecord(
-        approval_id="appr_123",
-        session_id="s1",
-        qualified_ref="mailer.send_email",
-        summary_json=f'{{"args_hash": "{actual_hash}"}}',
-        reason="EGRESS_APPROVAL_REQUIRED",
-        status="APPROVED_AND_SAVED",
-        learned_grant="mailer.send_email",
-        requested_at="2026-01-01T00:00:00Z",
-    )
-    repo.get = AsyncMock(return_value=pending_record)
+    # Simulate the reviewer's signed APPROVED_AND_SAVED decision on exactly the request the service stored
+    signer = DecisionSigner(bytes(32))
+
+    def signed_decision(approval_id: str) -> ApprovalRecord:
+        stored = repo.create_request.call_args.kwargs
+        request = {
+            "approval_id": approval_id,
+            "session_id": stored["session_id"],
+            "qualified_ref": stored["qualified_ref"],
+            "requested_at": "2026-01-01T00:00:00Z",
+            "summary_json": stored["summary_json"],
+        }
+        decided_at = datetime.now(UTC).isoformat()
+        signature = signer.sign(request, "APPROVED_AND_SAVED", "dashboard_reviewer", decided_at, "mailer.send_email")
+        return ApprovalRecord(
+            **request,
+            reason="EGRESS_APPROVAL_REQUIRED",
+            status="APPROVED_AND_SAVED",
+            learned_grant="mailer.send_email",
+            decided_at=decided_at,
+            decided_by="dashboard_reviewer",
+            decision_sig=signature,
+        )
+
+    repo.get = AsyncMock(side_effect=signed_decision)
 
     loader = MagicMock(spec=PolicyLoader)
     loader.append_learned_grant = MagicMock()
@@ -108,6 +122,7 @@ async def test_approval_service_allow_always_persists_grant() -> None:
         approval_repo=repo,
         policy_loader=loader,
         timeout_seconds=5,
+        signer=signer,
     )
 
     decision = await service.request_approval(

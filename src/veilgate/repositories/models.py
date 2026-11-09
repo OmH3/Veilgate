@@ -109,6 +109,7 @@ class ApprovalRecord(BaseModel):
     requested_at: str
     decided_at: str | None = None
     decided_by: str | None = None
+    decision_sig: str | None = None
 
 
 class StashRecord(BaseModel):

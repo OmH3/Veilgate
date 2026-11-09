@@ -40,6 +40,12 @@ class DatabaseManager:
                 await db.executescript(sql_script)
                 await db.commit()
 
+            # W8: decisions are signed; databases created before that have no column for the signature
+            columns = {row["name"] for row in await (await db.execute("PRAGMA table_info(approvals);")).fetchall()}
+            if "decision_sig" not in columns:
+                await db.execute("ALTER TABLE approvals ADD COLUMN decision_sig TEXT;")
+                await db.commit()
+
         self._initialized = True
         logger.info(f"SUCCESS | SQLite database initialized at {self.db_path}")
 

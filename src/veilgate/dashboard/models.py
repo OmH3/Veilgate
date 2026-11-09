@@ -38,12 +38,12 @@ class ApprovalDecisionRequest(BaseModel):
     )
     decided_by: str = Field(
         default="human_operator",
-        description="Identity of reviewing operator.",
+        description="Ignored: the server records the reviewer as 'dashboard_reviewer'.",
         examples=["alice@example.com"],
     )
     learned_grant: str | None = Field(
         default=None,
-        description="Optional grant pattern when APPROVED_AND_SAVED is chosen.",
+        description="Ignored: an APPROVED_AND_SAVED saves a grant for the approved tool only.",
         examples=["invoicedb.compare_*:account"],
     )
 
