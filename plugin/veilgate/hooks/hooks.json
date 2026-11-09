@@ -1,0 +1,17 @@
+{
+  "description": "Says which servers run outside Veilgate when a session starts",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv",
+            "args": ["run", "--no-project", "--offline", "--quiet", "${CLAUDE_PLUGIN_ROOT}/scripts/status_notice.py"],
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}

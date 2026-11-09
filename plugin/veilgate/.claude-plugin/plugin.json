@@ -1,0 +1,9 @@
+{
+  "name": "veilgate",
+  "displayName": "Veilgate",
+  "version": "0.1.7",
+  "description": "Routes a project's MCP servers through the Veilgate privacy gateway (prototype, local build).",
+  "author": { "name": "Veilgate Authors" },
+  "license": "MIT",
+  "keywords": ["mcp", "security", "privacy", "gateway"]
+}
