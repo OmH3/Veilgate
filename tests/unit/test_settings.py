@@ -1,6 +1,5 @@
 """Unit tests for Veilgate runtime settings."""
 
-from pathlib import Path
 
 from veilgate.config.settings import VeilgateSettings
 

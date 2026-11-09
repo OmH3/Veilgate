@@ -5,7 +5,10 @@ import base64
 import json
 import os
 import shlex
+import shutil
+import threading
 import time
+import webbrowser
 from pathlib import Path
 from typing import Annotated
 
@@ -17,17 +20,47 @@ from rich.console import Console
 from rich.table import Table
 from ulid import ULID
 
+from veilgate.adopt import (
+    AdoptionPlan,
+    dry_run_report,
+    list_backups,
+    plan_adoption,
+    restore,
+    run_adoption,
+)
+from veilgate.approval_auth import ApprovalAuthError
+from veilgate.build_info import build_info, package_digest
 from veilgate.config.policy_loader import PolicyLoader
-from veilgate.config.policy_models import Transport, UpstreamSpec
+from veilgate.config.policy_models import Transport, UpstreamSpec, VeilgatePolicy
 from veilgate.config.settings import VeilgateSettings
 from veilgate.dashboard.app import create_dashboard_app
+from veilgate.dashboard.auth import DashboardAuth
+from veilgate.exceptions import ConfigError
+from veilgate.exceptions.types import UpstreamError
 from veilgate.gateway import create_gateway_pipeline, create_gateway_server
+from veilgate.handoff import (
+    claude_config_dir,
+    enabled_plugins,
+    hand_off,
+    plugin_roots,
+    restore_entry,
+    restore_would_expose,
+)
+from veilgate.integrations.claude_code import claude_state_path, other_scope_servers
+from veilgate.launcher import Verification, verify_launcher
+from veilgate.prepare import manifest_version, plugin_data_dir, prepare_engine
 from veilgate.repositories.audit_repo import AuditRepository
 from veilgate.repositories.catalog_repo import CatalogRepository
 from veilgate.repositories.db import DatabaseManager
 from veilgate.security.crypto import resolve_master_key
 from veilgate.services.explain_service import ExplainService
 from veilgate.services.models import SessionContext, ToolRef
+from veilgate.services.upstream_registry import UpstreamRegistry
+from veilgate.upstream_secrets import SERVICE as KEYRING_SERVICE
+from veilgate.upstream_secrets import SecretError, SecretStore, resolve_mapping
+from veilgate.utils.logging_utils import setup_logger
+
+logger = setup_logger("veilgate.cli")
 
 app = typer.Typer(
     name="veilgate",
@@ -42,6 +75,13 @@ audit_app = typer.Typer(name="audit", help="Verify, export, and tail tamper-evid
 app.add_typer(policy_app)
 app.add_typer(catalog_app)
 app.add_typer(audit_app)
+
+
+@app.command()
+def version() -> None:
+    """Print which build this is as JSON: version, package path, whether it is a published release, and a digest of the code."""
+    info = build_info()
+    typer.echo(info.model_copy(update={"source_digest": package_digest(Path(info.package_path))}).model_dump_json())
 
 
 @app.command()
@@ -60,6 +100,14 @@ def validate(
         Path,
         typer.Option("--config", "-c", help="Path to policy.yaml"),
     ] = Path("./policy.yaml"),
+    check_upstreams: Annotated[
+        bool,
+        typer.Option("--check-upstreams", help="Also start every upstream and list its tools; report PASS or FAIL per server"),
+    ] = False,
+    upstream_timeout: Annotated[
+        float,
+        typer.Option("--upstream-timeout", help="Seconds to wait for an upstream without its own timeout_seconds, with --check-upstreams"),
+    ] = 10.0,
 ) -> None:
     """Validate and compile 3-layer policy document."""
     loader = PolicyLoader(policy_path=config)
@@ -78,20 +126,58 @@ def validate(
         typer.secho(f"Policy validation failed: {e}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from e
 
+    for upstream in policy.upstreams:
+        for what, values in (("env", upstream.env), ("headers", upstream.headers)):
+            try:
+                resolve_mapping(values, SecretStore())
+            except SecretError as e:
+                typer.secho(f"WARNING {upstream.id}: its {what} cannot be resolved here, so the gateway will not start it ({e})", fg=typer.colors.YELLOW)
+
+    if check_upstreams:
+        results = asyncio.run(_check_upstreams(policy.upstreams, upstream_timeout))
+        for upstream_id, passed, detail in results:
+            typer.secho(f"{'PASS' if passed else 'FAIL'} {upstream_id}: {detail}", fg=typer.colors.GREEN if passed else typer.colors.RED)
+        if not all(passed for _, passed, _ in results):
+            raise typer.Exit(code=1)
+
+
+async def _check_upstreams(upstreams: list[UpstreamSpec], timeout_seconds: float) -> list[tuple[str, bool, str]]:
+    """Start every upstream at the same time, list its tools within its timeout, and report (id, passed, detail) in policy order."""
+    registry = UpstreamRegistry(VeilgatePolicy(upstreams=upstreams), default_timeout_seconds=timeout_seconds)
+
+    async def check(upstream: UpstreamSpec) -> tuple[str, bool, str]:
+        try:
+            tools = await registry.list_tools_from_upstream(upstream)
+        except UpstreamError as e:
+            return upstream.id, False, f"{e.reason.value}: {e.safe_message}"
+        return upstream.id, True, f"{len(tools)} tools"
+
+    try:
+        return list(await asyncio.gather(*(check(u) for u in upstreams)))
+    finally:
+        await registry.aclose()
+
 
 @policy_app.command("init")
 def policy_init(
     output_path: Annotated[Path, typer.Option("--output", "-o", help="Target path")] = Path("./policy.yaml"),
     profile: Annotated[str, typer.Option("--profile", "-p", help="Base profile: recommended or strict")] = "recommended",
+    force: Annotated[bool, typer.Option("--force", help="Overwrite the file if it already exists")] = False,
 ) -> None:
-    """Initialize a starter policy.yaml configuration file."""
+    """Initialize a starter policy.yaml configuration file.
+
+    The starter is the chosen profile with no upstreams and no invented protect/drop terms, except `secret`: the profile alone leaves
+    a field named `secret` in clear, and the previous starter protected it. An existing file is never overwritten without --force.
+    """
+    if output_path.exists() and not force:
+        typer.secho(f"'{output_path}' already exists; nothing was changed. Use --force to overwrite it.", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
     starter = {
         "version": "1",
         "extends": profile,
         "default_tool_allow": True,
         "upstreams": [],
-        "protect": ["margin", "salary", "ssn", "secret"],
-        "drop": ["debug_trace", "internal_id"],
+        "protect": ["secret"],
     }
     with open(output_path, "w", encoding="utf-8") as f:
         yaml.safe_dump(starter, f, sort_keys=False)
@@ -144,11 +230,35 @@ def explain(
 
 @app.command()
 def adopt(
-    client: Annotated[str, typer.Option("--client", help="Target client: cursor or claude")] = "cursor",
+    client: Annotated[str, typer.Option("--client", help="Target client: cursor, claude (Claude Desktop) or claude-code (the project's .mcp.json)")] = "cursor",
     mcp_json: Annotated[Path | None, typer.Option("--mcp-json", help="Explicit path to client mcp.json")] = None,
     output_policy: Annotated[Path, typer.Option("--output", "-o", help="Where to save policy.yaml")] = Path("./policy.yaml"),
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Show the plan and diffs; write nothing")] = False,
+    restore_config: Annotated[bool, typer.Option("--restore", help="Restore the client config from a backup (default: the oldest)")] = False,
+    backup: Annotated[Path | None, typer.Option("--backup", help="Backup file to use with --restore")] = None,
+    transport_choice: Annotated[
+        list[str] | None,
+        typer.Option("--transport", help="Transport of a url server that declares no type, as NAME=http or NAME=sse (repeatable); never guessed"),
+    ] = None,
+    leave_direct: Annotated[
+        list[str] | None,
+        typer.Option("--leave-direct", help="Keep this client server outside Veilgate on purpose (repeatable); it stays reachable without Veilgate"),
+    ] = None,
+    no_prime: Annotated[
+        bool,
+        typer.Option("--no-prime", envvar="VEILGATE_ADOPT_NO_PRIME", help="Skip preparing and verifying the launcher; the new entry is written unverified"),
+    ] = False,
+    prime_timeout: Annotated[float, typer.Option("--prime-timeout", help="Seconds to wait for the launcher check (a first uvx launch downloads dependencies)")] = 600.0,
+    no_keyring: Annotated[
+        bool,
+        typer.Option("--no-keyring", help="Do not store secrets in the OS keyring: the policy references environment variables you set instead"),
+    ] = False,
 ) -> None:
-    """Auto-import upstream MCP servers from Cursor or Claude Desktop and rewire client."""
+    """Import upstream MCP servers from Cursor, Claude Desktop or Claude Code into the policy and rewire the client.
+
+    An existing policy is merged, never replaced. Every changed file is backed up first; --restore undoes the rewiring.
+    For Claude Code this rewires the project's .mcp.json only; servers in its user and local scopes are reported, never edited.
+    """
     target_path = mcp_json
     if not target_path:
         if client.lower() == "cursor":
@@ -156,63 +266,281 @@ def adopt(
         elif client.lower() == "claude":
             appdata = os.environ.get("APPDATA", "~")
             target_path = Path(appdata) / "Claude" / "claude_desktop_config.json"
+        elif client.lower() == "claude-code":
+            target_path = Path(".mcp.json")
         else:
-            typer.secho("Unsupported client. Choose 'cursor' or 'claude'.", fg=typer.colors.RED)
+            typer.secho("Unsupported client. Choose 'cursor', 'claude' or 'claude-code'.", fg=typer.colors.RED)
             raise typer.Exit(code=1)
+
+    if restore_config:
+        if client.lower() == "claude-code":
+            plugins, exposed = restore_would_expose(target_path, backup)
+            if plugins and exposed:
+                typer.secho(
+                    f"Refused, nothing was changed: the Veilgate plugin ({', '.join(plugins)}) is enabled for this project, and restoring the original config "
+                    f"would put {', '.join(exposed)} back into {target_path} outside Veilgate, next to the plugin's gateway that serves the same upstreams. "
+                    "That would REMOVE protection. To keep the project protected and only switch which entry runs the gateway, use "
+                    f"`veilgate handoff --restore --mcp-json {target_path}`. To remove protection on purpose, disable the plugin first "
+                    "(`claude plugin disable veilgate`) and run this again.",
+                    fg=typer.colors.RED,
+                    err=True,
+                )
+                raise typer.Exit(code=1)
+        try:
+            result = restore(target_path, backup)
+        except (ConfigError, OSError) as e:
+            typer.secho(str(e), fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1) from e
+        typer.echo(f"SUCCESS | Restored {target_path} from {result.restored_from} (servers: {', '.join(result.servers) or 'none'})")
+        now_direct = [name for name in result.servers if name.lower() != "veilgate"]
+        if now_direct:
+            typer.secho(
+                f"PROTECTION REMOVED | {', '.join(now_direct)} now run directly, outside Veilgate. To protect them again run `veilgate adopt --client {client}`.",
+                fg=typer.colors.RED,
+            )
+        if not now_direct:
+            typer.secho(
+                "Warning: that backup has no servers besides 'veilgate'; older versions overwrote their backup with the rewired config. "
+                f"Pick another with --backup. Available: {', '.join(str(p) for p in list_backups(target_path))}",
+                fg=typer.colors.YELLOW,
+            )
+        if result.safety_backup:
+            typer.echo(f"The config it replaced was saved to {result.safety_backup}. The policy file was left as it is.")
+        return
 
     if not target_path.exists():
         typer.secho(f"Target config '{target_path}' not found.", fg=typer.colors.RED)
         raise typer.Exit(code=1)
 
-    with open(target_path, encoding="utf-8") as f:
-        client_config = json.load(f)
+    transports: dict[str, str] = {}
+    for choice in transport_choice or []:
+        name, _, value = choice.rpartition("=")
+        if not name:
+            typer.secho(f"--transport takes NAME=http or NAME=sse, not '{choice}'; nothing was changed.", fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1)
+        transports[name] = value
 
-    servers = client_config.get("mcpServers", {})
-    if not servers:
-        typer.secho("No 'mcpServers' entries found to adopt.", fg=typer.colors.YELLOW)
+    verified: list[Verification] = []
+
+    def check_launcher(plan: AdoptionPlan) -> None:
+        """Prepare the launcher (first launch downloads and compiles things) and check it runs the intended build, before any write."""
+        if plan.launcher is None or no_prime:
+            return
+        typer.echo(f"Preparing and verifying the launcher ({plan.launcher.kind}); a first launch can take a while...")
+        verification = verify_launcher(plan.launcher, prime_timeout)
+        if not verification.ok:
+            raise ConfigError(f"Setup check failed: {verification.detail}. Nothing was changed; your client config and policy are as they were.")
+        verified.append(verification)
+
+    try:
+        if dry_run:
+            client_config = json.loads(target_path.read_text(encoding="utf-8"))
+            if not isinstance(client_config, dict):
+                raise ConfigError(f"Client config '{target_path}' is not a JSON object, nothing was changed.")
+            old_policy = output_policy.read_text(encoding="utf-8") if output_policy.exists() else None
+            plan = plan_adoption(client_config, old_policy, output_policy, leave_direct or (), transports, use_keyring=not no_keyring)
+            backups: list[Path] = []
+        else:
+            plan, backups = run_adoption(target_path, output_policy, leave_direct or (), transports, before_write=check_launcher, use_keyring=not no_keyring)
+    except (ConfigError, OSError, ValueError) as e:
+        typer.secho(str(e), fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from e
+
+    for name in plan.direct:
+        typer.secho(f"UNPROTECTED: {name} is reachable without Veilgate", fg=typer.colors.RED)
+
+    def echo_claude_code_scopes() -> None:
+        """Claude Code only: the servers in the scopes adopt does not edit (read only), which would still run without Veilgate."""
+        if client.lower() != "claude-code":
+            return
+        scopes = other_scope_servers(target_path.resolve().parent, claude_state_path())
+        if scopes.warning:
+            typer.secho(f"Warning: {scopes.warning}", fg=typer.colors.YELLOW)
+        for server in scopes.direct:
+            typer.secho(
+                f"UNPROTECTED: {server.name} ({server.scope} scope of Claude Code) is reachable without Veilgate; adopt does not edit that scope. "
+                f"To route it through Veilgate, move it into {target_path} and adopt again (claude mcp remove {server.name} --scope {server.scope}).",
+                fg=typer.colors.RED,
+            )
+        for entry in scopes.gateway_entries:
+            if entry.scope == "local":
+                typer.secho(
+                    "Warning: a 'veilgate' server also exists in the local scope of Claude Code and takes precedence over the project entry "
+                    "(per its documentation: local, then project, then user), so the entry written to the project file would not be used here.",
+                    fg=typer.colors.YELLOW,
+                )
+            else:
+                typer.echo("Note: a 'veilgate' server also exists in the user scope of Claude Code; the project entry takes precedence over it.")
+        typer.secho(
+            "NOT SCANNED: Claude Code's managed servers (managed-mcp.json, managedMcpServers), servers provided by plugins, and claude.ai connectors. "
+            "Any of them can reach the model without Veilgate; check them in Claude Code itself (`/mcp`).",
+            fg=typer.colors.YELLOW,
+        )
+
+    if plan.client_text is None and plan.policy_text is None:
+        typer.secho(
+            "Nothing to adopt: no servers other than 'veilgate' (or ones left direct) in the client config. No file was touched.",
+            fg=typer.colors.YELLOW,
+        )
+        echo_claude_code_scopes()
         return
 
-    upstream_specs: list[dict[str, object]] = []
-    for srv_id, srv_def in servers.items():
-        if srv_id.lower() == "veilgate":
-            continue
-        clean_id = srv_id.lower().replace("_", "")
-        spec: dict[str, object] = {
-            "id": clean_id,
-            "transport": "stdio",
-            "command": srv_def.get("command", "python"),
-            "args": srv_def.get("args", []),
-        }
-        if "env" in srv_def:
-            spec["env"] = srv_def["env"]
-        upstream_specs.append(spec)
+    def echo_mapping() -> None:
+        typer.echo("Server names in your client become tool prefixes behind veilgate (prompts or permissions naming the old tools must change):")
+        for server in plan.servers:
+            typer.echo(f"  {server.name} -> {server.id} -> tools exposed as {server.id}_<tool> ({server.status}, {server.transport})")
 
-    minimal_policy = {
-        "version": "1",
-        "extends": "recommended",
-        "upstreams": upstream_specs,
-        "protect": ["deal_margin", "salary_band", "diagnosis"],
-        "drop": ["internal_row_id", "audit_metadata"],
-    }
+    def echo_secrets() -> None:
+        """Say where the secret values went, by name only: a value is never printed."""
+        in_keyring = [secret for secret in plan.secrets if secret.store == "keyring"]
+        to_set = [secret for secret in plan.secrets if secret.store == "env"]
+        tense = "would be" if dry_run else "were"
+        if in_keyring:
+            typer.echo(
+                f"Secrets: {len(in_keyring)} value(s) {tense} moved from the client config into the OS keyring (service '{KEYRING_SERVICE}') "
+                f"and replaced by references in the policy: {', '.join(secret.name for secret in in_keyring)}."
+            )
+        if to_set:
+            origin = "the original values stay in your client config until you adopt" if dry_run or not backups else f"the original values are in the backup {backups[0]}"
+            typer.secho(
+                f"Secrets: the OS keyring is not used (unavailable or --no-keyring). The policy references environment variables instead; set them where "
+                f"the gateway runs (the operating-system environment, or the `env` of the veilgate entry in your client config), or those upstreams will not start "
+                f"({origin}; values are never printed): "
+                + ", ".join(f"{secret.env_var} (for {secret.name})" for secret in to_set),
+                fg=typer.colors.YELLOW,
+            )
+        if plan.env_references:
+            typer.echo(f"The policy keeps the client's own ${{NAME}} references; they must be set where the gateway runs: {', '.join(plan.env_references)}.")
 
-    with open(output_policy, "w", encoding="utf-8") as f:
-        yaml.safe_dump(minimal_policy, f, sort_keys=False)
-    typer.echo(f"SUCCESS | Adopted {len(upstream_specs)} upstreams into {output_policy}")
+    def echo_launcher() -> None:
+        launcher = plan.launcher
+        if launcher is None:
+            return
+        typer.echo(f"Launcher: {launcher.kind}: {launcher.command} {' '.join([*launcher.prefix, 'run', '--config', '...'])}")
+        for warning in launcher.warnings:
+            typer.secho(f"Warning: {warning}", fg=typer.colors.YELLOW)
+        if dry_run:
+            typer.echo("The launcher is not prepared or verified in a dry run.")
+        elif verified:
+            typer.echo(f"Verified: {verified[0].detail} ({verified[0].seconds:g} s).")
+        else:
+            typer.secho("NOT VERIFIED (--no-prime): the launcher was not run; check the client's first launch yourself.", fg=typer.colors.YELLOW)
+        if launcher.kind == "uvx":
+            typer.echo(
+                "First launch: a published release downloads its dependencies on an empty cache (about 295 MB and 21 s in one measurement on one "
+                "machine; a client with a short connect limit can give up). Claude Code's MCP startup timeout can be raised with the MCP_TIMEOUT "
+                "environment variable (milliseconds; per its documentation)."
+            )
 
-    bak_path = target_path.with_suffix(".veilgate.bak.json")
-    with open(bak_path, "w", encoding="utf-8") as f:
-        json.dump(client_config, f, indent=2)
-    typer.echo(f"Backed up original client configuration to {bak_path}")
+    if dry_run:
+        typer.echo(dry_run_report(plan, client_config, old_policy, target_path, output_policy))
+        echo_mapping()
+        echo_secrets()
+        echo_launcher()
+        echo_claude_code_scopes()
+        typer.echo(f"DRY RUN | would add {len(plan.added)} ({', '.join(plan.added) or '-'}), keep {len(plan.kept)}. Nothing was written.")
+        return
 
-    client_config["mcpServers"] = {
-        "veilgate": {
-            "command": "uvx",
-            "args": ["veilgate", "run", "--config", str(output_policy.resolve())],
-        }
-    }
-    with open(target_path, "w", encoding="utf-8") as f:
-        json.dump(client_config, f, indent=2)
-    typer.echo(f"SUCCESS | Rewired {target_path} to route through Veilgate Gateway!")
+    typer.echo(f"SUCCESS | Adopted into {output_policy}: added {len(plan.added)} ({', '.join(plan.added) or '-'}), kept {len(plan.kept)}")
+    echo_mapping()
+    echo_secrets()
+    echo_launcher()
+    echo_claude_code_scopes()
+    if client.lower() == "claude-code":
+        typer.echo(
+            "Claude Code asks you to approve the new 'veilgate' project server the first time it starts in this project (`claude mcp get veilgate` "
+            "shows 'Pending approval' until then); a non-interactive `claude -p` loads project servers without asking (per its documentation)."
+        )
+    for path in backups:
+        typer.echo(f"Backed up to {path}")
+    typer.echo(f"SUCCESS | Rewired {target_path} to route through Veilgate Gateway! Undo with: veilgate adopt --restore --mcp-json {target_path}")
+
+
+@app.command()
+def prepare(
+    plugin: Annotated[str | None, typer.Option("--plugin", help="Plugin id, e.g. veilgate@veilgate-local (default: the Veilgate plugin enabled for this directory)")] = None,
+    force: Annotated[bool, typer.Option("--force", help="Build a new engine environment even if the recorded one is intact")] = False,
+) -> None:
+    """Prepare the Veilgate plugin's engine: check uv, then build a persistent environment from the plugin's bundled wheel.
+
+    Needs uv on PATH and network access to the package index once. Run it before `veilgate handoff`: the plugin then starts that environment directly,
+    without contacting the package index. It changes no client config, policy or key, and a failed preparation leaves what worked before as it was.
+    """
+    try:
+        config_dir = claude_config_dir()
+        plugins = [plugin] if plugin else enabled_plugins(Path.cwd(), config_dir)
+        if len(plugins) != 1:
+            raise ConfigError(
+                "Cannot tell which plugin to prepare: " + (f"several are enabled ({', '.join(plugins)}); pass --plugin." if plugins else "the Veilgate plugin is not installed and enabled for this directory.")
+                + " Nothing was changed."
+            )
+        root = next((r for r in plugin_roots(config_dir, plugins[0]) if (r / "dist").is_dir()), None)
+        if root is None:
+            raise ConfigError(f"Cannot find the installed files of {plugins[0]} (no dist/ folder with its wheel). Nothing was changed.")
+        uv = shutil.which("uv")
+        typer.echo(f"Checking uv: {uv or 'NOT FOUND'}")
+        if uv is not None:
+            typer.echo("Preparing the engine environment (the first time this downloads the gateway's dependencies, about 300 MB)...")
+        result = prepare_engine(root, manifest_version(root), plugin_data_dir(config_dir, plugins[0]), uv, force=force)
+    except (ConfigError, OSError) as e:
+        typer.secho(str(e), fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from e
+    prepared = result.prepared
+    if not result.built:
+        typer.echo(f"Already prepared: {prepared.executable} (code {prepared.code_digest}). Nothing was built ({result.seconds:g} s).")
+    else:
+        typer.echo(f"SUCCESS | Prepared the engine for {plugins[0]}: {prepared.executable} (code {prepared.code_digest}, {result.seconds:g} s).")
+        if result.pruned:
+            typer.echo(f"Removed older engine environments: {', '.join(result.pruned)}.")
+    typer.echo(
+        "The plugin now starts this engine without contacting the package index (it still needs uv to run its guard). Next, use it for the project: "
+        f"`{prepared.executable} adopt --client claude-code`, then `{prepared.executable} handoff`."
+    )
+
+
+@app.command()
+def handoff(
+    mcp_json: Annotated[Path, typer.Option("--mcp-json", help="The project's .mcp.json")] = Path(".mcp.json"),
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Check and report; write nothing")] = False,
+    restore_config: Annotated[bool, typer.Option("--restore", help="Put the project's 'veilgate' entry back (the plugin then stops itself)")] = False,
+    accept_engine_change: Annotated[
+        bool, typer.Option("--accept-engine-change", help="Hand off even though the plugin runs another build of Veilgate than the project entry")
+    ] = False,
+) -> None:
+    """Hand a Claude Code project's gateway over from `adopt` to the Veilgate plugin.
+
+    Removes the project's 'veilgate' entry from .mcp.json so the plugin is the only gateway. Refused unless the plugin is installed, enabled and runs,
+    is the same build as the entry (or --accept-engine-change), and the entry uses this project's policy.yaml. The file is backed up first; --restore
+    puts the entry back. Running it again changes nothing. Protection stays on either way; restoring the ORIGINAL servers (`adopt --restore`) is what removes it.
+    """
+    try:
+        result = restore_entry(mcp_json) if restore_config else hand_off(mcp_json, dry_run=dry_run, accept_engine_change=accept_engine_change)
+    except (ConfigError, OSError) as e:
+        typer.secho(str(e), fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from e
+    for note in result.notes:
+        typer.secho(f"Warning: {note}", fg=typer.colors.YELLOW)
+    plugins = ", ".join(result.plugins)
+    undo = f"Undo with: veilgate handoff --restore --mcp-json {mcp_json}"
+    if result.action == "handed-off" and dry_run:
+        typer.echo(f"DRY RUN | would remove the 'veilgate' entry from {mcp_json}; the plugin ({plugins}) would serve this project. Nothing was written.")
+    elif result.action == "handed-off":
+        typer.echo(f"SUCCESS | Removed the 'veilgate' entry from {mcp_json}; the plugin ({plugins}) now serves this project (start a new Claude Code session).")
+        typer.echo(f"Backed up to {result.backup}. {undo}")
+        typer.echo("PROTECTION UNCHANGED | Veilgate still protects this project, now through the plugin; no server was moved out of the policy.")
+    elif result.action == "already":
+        typer.echo(f"Nothing to hand off: {mcp_json} has no 'veilgate' entry and the plugin ({plugins}) is enabled. No file was touched.")
+    elif result.action == "restored":
+        typer.echo(f"SUCCESS | Put the 'veilgate' entry back into {mcp_json}; the plugin refuses to start while it exists, so one gateway runs.")
+        typer.echo(f"The file it replaced was saved to {result.backup}." if result.backup else "The file did not exist before.")
+        typer.echo(
+            "PROTECTION UNCHANGED | Veilgate still protects this project, now through the project entry. This did not put your original servers back; "
+            "that is `veilgate adopt --restore`, which REMOVES protection."
+        )
+    else:
+        typer.echo(f"Nothing to restore: {mcp_json} already has a 'veilgate' entry. No file was touched.")
+    for name in result.direct:
+        typer.secho(f"UNPROTECTED: {name} stays in {mcp_json} and runs without Veilgate (it is not in the policy).", fg=typer.colors.RED)
 
 
 @audit_app.command("verify")
@@ -437,13 +765,28 @@ def dashboard(
     config: Annotated[Path, typer.Option("--config", "-c", help="Path to policy.yaml")] = Path("./policy.yaml"),
     port: Annotated[int, typer.Option("--port", "-p", help="Dashboard HTTP port")] = 8765,
     db: Annotated[Path | None, typer.Option("--db", help="Explicit path to SQLite database")] = None,
+    no_browser: Annotated[bool, typer.Option("--no-browser", help="Print a one-time launch URL instead of opening the browser")] = False,
 ) -> None:
-    """Launch the Veilgate operator and reviewer dashboard."""
+    """Launch the Veilgate operator and reviewer dashboard.
+
+    The dashboard needs a session: this command opens the browser with a one-time code that the page exchanges for a session token, so
+    nothing is copied by hand. A page opened without it cannot read or decide approvals.
+    """
     settings = VeilgateSettings(policy_path=config, db_path=db) if db else VeilgateSettings(policy_path=config)
     mgr = DatabaseManager(settings.db_path)
     asyncio.run(mgr.initialize())
-    app_instance = create_dashboard_app(mgr)
+    try:
+        auth = DashboardAuth()
+        app_instance = create_dashboard_app(mgr, auth=auth)
+    except ApprovalAuthError as e:
+        typer.echo(f"Cannot start the dashboard: {e}", err=True)
+        raise typer.Exit(code=1) from e
     typer.echo(f"Starting Veilgate Dashboard on http://localhost:{port} (Database: {settings.db_path})")
+    launch_url = f"http://127.0.0.1:{port}/#code={auth.new_launch_code()}"
+    if no_browser:
+        typer.echo(f"One-time launch URL (valid for a minute, works once): {launch_url}")
+    else:
+        threading.Timer(1.0, webbrowser.open, args=(launch_url,)).start()
     uvicorn.run(app_instance, host="127.0.0.1", port=port, log_level="info")
 
 
@@ -528,6 +871,9 @@ def run(
         )
         policy.upstreams = [wrap_upstream]
 
+    for name in policy.unprotected_servers:
+        logger.warning(f"UNPROTECTED | {name} was left outside Veilgate on purpose and is reachable without it")
+
     async def _start() -> None:
         pipeline, _ = await create_gateway_pipeline(settings, policy=policy, policy_loader=loader)
         server = create_gateway_server(settings, pipeline)
@@ -536,6 +882,7 @@ def run(
             typer.echo(f"Starting Veilgate Streamable HTTP Gateway on port {port}...")
             await server.run_async(transport="streamable-http", port=port)
         else:
+            await pipeline.upstreams.warm_up(settings.upstream_warm_up_seconds)
             await server.run_async(transport="stdio")
 
     asyncio.run(_start())

@@ -81,8 +81,7 @@ def test_cli_adopt(tmp_path: Path) -> None:
     assert output_policy.exists()
 
     # Verify backup exists
-    bak_path = mcp_json_path.with_suffix(".veilgate.bak.json")
-    assert bak_path.exists()
+    assert len(list(tmp_path.glob("mcp.veilgate.bak.*.json"))) == 1
 
     # Verify rewired mcp.json
     rewired = json.loads(mcp_json_path.read_text(encoding="utf-8"))
