@@ -1,0 +1,10 @@
+# Line endings: the repository stores LF. Without this file the result depends on each contributor's core.autocrlf (CRLF working files would
+# show whole-file diffs). `text=auto eol=lf` normalises on add and checks out LF everywhere; files already in LF are not rewritten.
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.png binary
+*.zip binary
+*.whl binary
+*.db binary
+*.gif binary
+*.ico binary
