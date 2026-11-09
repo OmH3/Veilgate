@@ -1,10 +1,10 @@
 import json
-import re
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from veilgate.config.client_entries import unsupported_reason, upstream_fields
 from veilgate.config.policy_models import (
     ArgGuardRuleSpec,
     DetectorSpec,
@@ -15,11 +15,11 @@ from veilgate.config.policy_models import (
     ServerProfileRuleSpec,
     TokenizeSpec,
     ToolPolicySpec,
-    Transport,
     UpstreamSpec,
     VeilgatePolicy,
     VerbRuleSpec,
 )
+from veilgate.config.upstream_ids import make_upstream_id
 from veilgate.exceptions.types import ConfigError
 from veilgate.utils.logging_utils import setup_logger
 
@@ -77,24 +77,22 @@ def load_mcp_json(path: Path) -> list[UpstreamSpec]:
         ) from e
 
     servers = data.get("mcpServers", {})
+    entries = {name: definition for name, definition in servers.items() if name.lower() != "veilgate"}
+    problems = [f"'{name}' {reason}" for name, definition in entries.items() if (reason := unsupported_reason(definition)) is not None]
+    if problems:
+        raise ConfigError(
+            safe_message=f"Unsupported servers in '{path.name}': " + "; ".join(problems),
+            details={"file": str(path)},
+        )
     upstreams: list[UpstreamSpec] = []
-    for srv_id, srv_def in servers.items():
-        if srv_id.lower() == "veilgate":
-            continue
-        clean_id = re.sub(r"[^a-z0-9]", "", srv_id.lower())
-        if not clean_id:
-            clean_id = "upstream"
-        if not clean_id[0].isalpha():
-            clean_id = "s" + clean_id
-        clean_id = clean_id[:24]
-
+    for srv_id, srv_def in entries.items():
         upstreams.append(
-            UpstreamSpec(
-                id=clean_id,
-                transport=Transport.STDIO,
-                command=srv_def.get("command", "python"),
-                args=srv_def.get("args", []),
-                env=srv_def.get("env", {}),
+            UpstreamSpec.model_validate(
+                {
+                    "id": make_upstream_id(srv_id, {u.id for u in upstreams}),
+                    "source_name": srv_id,
+                    **upstream_fields(srv_def),
+                }
             )
         )
     return upstreams

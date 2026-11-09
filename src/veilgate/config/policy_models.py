@@ -129,7 +129,14 @@ class UpstreamSpec(BaseModel):
     )
     env: dict[str, str] = Field(
         default_factory=dict,
-        description="Environment variables injected into upstream process.",
+        description=(
+            "Environment variables injected into upstream process. A value may be a reference instead of a literal: "
+            "`secret:<upstream>/env/<KEY>` (OS keyring, then environment) or text with `${NAME}` references."
+        ),
+    )
+    headers: dict[str, str] = Field(
+        default_factory=dict,
+        description="HTTP headers sent to an http or sse upstream. Values may be references like those of `env`.",
     )
     trust: TrustLevel = Field(
         default=TrustLevel.AUTO,
@@ -142,6 +149,10 @@ class UpstreamSpec(BaseModel):
     timeout_seconds: float | None = Field(
         default=None,
         description="Per-upstream timeout override in seconds.",
+    )
+    source_name: str | None = Field(
+        default=None,
+        description="The server's original name in the client config it was adopted from (`id` is derived from it).",
     )
 
 
@@ -380,6 +391,14 @@ class VeilgatePolicy(BaseModel):
     upstreams: list[UpstreamSpec] = Field(
         default_factory=list,
         description="List of configured upstream MCP servers.",
+    )
+    secrets_scope: str | None = Field(
+        default=None,
+        description="Random id that namespaces this policy's keyring entries and `VEILGATE_...` variables, written by `adopt` when it first moves a secret.",
+    )
+    unprotected_servers: list[str] = Field(
+        default_factory=list,
+        description="Client servers deliberately left outside Veilgate by `adopt --leave-direct`; logged at every gateway start.",
     )
     protect: list[str] = Field(
         default_factory=list,

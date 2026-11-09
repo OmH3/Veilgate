@@ -49,6 +49,21 @@ class VeilgateSettings(BaseSettings):
         default=30.0,
         description="Maximum seconds to wait for an upstream MCP server response.",
     )
+    upstream_warm_up_seconds: float = Field(
+        default=10.0,
+        description=(
+            "Stdio mode: before the gateway answers the client's initialize, start the stdio upstreams and read their tool lists once, "
+            "for at most this many seconds, so the first tools/list is answered from running upstreams (Claude Code allows the start-up "
+            "about 30 s but a tools/list only about 4 s). An upstream that is slower is probed by tools/list as before. 0 turns it off."
+        ),
+    )
+    log_upstream_stderr: bool = Field(
+        default=False,
+        description=(
+            "OPT-IN, POTENTIALLY SENSITIVE: write what stdio upstream servers print to stderr into the gateway log "
+            "(best-effort masked, never guaranteed). Off by default: only line and byte counts are logged."
+        ),
+    )
     approval_timeout_seconds: int = Field(
         default=120,
         description="Maximum seconds to wait for human-in-the-loop review decision.",
