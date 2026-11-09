@@ -71,6 +71,10 @@ dev = [
     "ruff",
     "mypy",
     "pyinstrument",
+    "mcp>=2",  # the e2e harness drives the gateway with the MCP SDK (also a dependency of fastmcp)
+]
+model-harness = [
+    "pywinpty>=2; sys_platform == 'win32'",  # tests/model_harness drives an interactive Claude Code session in a ConPTY
 ]
 
 [project.scripts]
@@ -86,6 +90,14 @@ line-length = 100
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "N", "UP", "B", "A", "C4", "SIM", "ARG"]
 ignore = ["E501"]
+
+[tool.pytest.ini_options]
+# `src` lets a fresh checkout run the tests without installing the package; `tests` makes `_helpers` and the e2e `harness` importable by a unique name
+pythonpath = ["src", "tests"]
+markers = [
+    "e2e: starts the real CLI and gateway as child processes (no model calls); slow, run with -m e2e",
+    "model: needs a logged-in Claude Code profile and spends tokens; skipped (BLOCKED) when it is not logged in",
+]
 
 [tool.mypy]
 python_version = "3.11"
