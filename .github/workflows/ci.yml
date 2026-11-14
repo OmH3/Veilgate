@@ -16,6 +16,9 @@ jobs:
     name: Unit & Security (${{ matrix.os }}, py${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    env:
+      # The repo's .python-version says 3.14; without this, `uv run` ignores the sync's interpreter and rebuilds .venv without the dev extra.
+      UV_PYTHON: ${{ matrix.python-version }}
     strategy:
       fail-fast: false
       matrix:
@@ -56,6 +59,8 @@ jobs:
     name: End-to-end (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    env:
+      UV_PYTHON: "3.11"  # see the test job: .python-version would otherwise win over `uv sync --python`
     strategy:
       fail-fast: false
       matrix:
