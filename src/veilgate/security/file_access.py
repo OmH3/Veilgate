@@ -46,6 +46,8 @@ if sys.platform == "win32":
     _advapi32.GetTokenInformation.restype = wintypes.BOOL
     _advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
     _advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+    _advapi32.ConvertStringSidToSidW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)]
+    _advapi32.ConvertStringSidToSidW.restype = wintypes.BOOL
     _advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
     _advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
     _advapi32.GetSecurityDescriptorDacl.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.BOOL), ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL)]
@@ -90,6 +92,27 @@ if sys.platform == "win32":
                 _local_free_string(text)
         finally:
             _kernel32.CloseHandle(token)
+
+    def _canonical_sid(account: str) -> str:
+        """An account as the SDDL writer printed it (a SID string or an alias such as `LA`) in the form `current_user_sid` uses, S-1-5-21-...
+
+        SDDL prints well-known accounts as aliases: the built-in Administrator (RID 500, what a CI runner runs as) comes back as `LA`, not as its
+        SID, so comparing text refused a file that was correctly restricted. The operating system resolves the alias. Text it cannot resolve is
+        returned unchanged, so it still never equals the user's SID (fails closed).
+        """
+        sid = ctypes.c_void_p()
+        if not _advapi32.ConvertStringSidToSidW(account, ctypes.byref(sid)):
+            return account
+        try:
+            text = wintypes.LPWSTR()
+            if not _advapi32.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+                return account
+            try:
+                return str(text.value)
+            finally:
+                _local_free_string(text)
+        finally:
+            _local_free(sid)
 
     def _restrict_windows(path: Path) -> None:
         """Replace the file's access list with one protected entry: full control for the token's user, nothing inherited."""
@@ -137,9 +160,9 @@ if sys.platform == "win32":
         if len(entries) != 1:
             return f"its access list has {len(entries)} entries instead of one"
         fields = entries[0].split(";")  # ace_type;ace_flags;rights;object_guid;inherit_object_guid;account_sid (a seventh field is a resource attribute)
-        if len(fields) != 6 or (fields[0], fields[1], fields[5]) != ("A", "", sid) or fields[2] not in _FULL_CONTROL:
+        if len(fields) != 6 or (fields[0], fields[1], _canonical_sid(fields[5])) != ("A", "", sid) or fields[2] not in _FULL_CONTROL:
             return f"its only entry ({entries[0]}) is not full control for the current user ({sid})"
-        if parts["owner"] not in (sid, *_OWNER_ADMINISTRATORS):
+        if _canonical_sid(parts["owner"]) not in (sid, *_OWNER_ADMINISTRATORS):
             return f"it is owned by {parts['owner']}, who can change its access"
         return None
 

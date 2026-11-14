@@ -305,3 +305,12 @@ def test_the_command_refuses_when_the_plugin_is_not_installed(tmp_path: Path, mo
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(app, ["prepare"])
     assert result.exit_code == 1 and "not installed and enabled" in result.output
+
+
+def test_two_builds_in_the_same_millisecond_get_different_environments(tmp_path: Path, reports: dict[str, object], monkeypatch: pytest.MonkeyPatch) -> None:
+    """macOS runners finish a build (here a fake uv) within one millisecond: the second build used to pick the first one's folder and fail."""
+    monkeypatch.setattr("veilgate.prepare.time.time_ns", lambda: 1_700_000_000_000_000_000)  # a clock that never advances
+    root, data = setup(tmp_path, reports)
+    names = [prepare_engine(root, "0.1.6", data, UV, force=True, run=FakeUv()).prepared.env for _ in range(3)]
+    assert len(set(names)) == 3
+    assert [int(n.rpartition("-")[2]) for n in names] == sorted(int(n.rpartition("-")[2]) for n in names), "later builds still sort as newer"

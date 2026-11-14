@@ -192,7 +192,10 @@ def prepare_engine(plugin_root: Path, plugin_version: str, data_dir: Path, uv: s
             return PrepareResult(prepared=existing, built=False, seconds=round(time.time() - started, 1), pruned=[])
     engine = data_dir / ENGINE_DIR
     engine.mkdir(parents=True, exist_ok=True)
-    env_dir = engine / f"{sha[:16]}-{time.time_ns() // 1_000_000}"  # millisecond stamp: a unique name per build, so a rebuild never touches the environment in use
+    stamp = time.time_ns() // 1_000_000  # millisecond stamp; two builds in one millisecond (a fast machine, a fake uv) must not share a name,
+    while (engine / f"{sha[:16]}-{stamp}").exists():  # so move on to the next free one: the order by stamp still holds
+        stamp += 1
+    env_dir = engine / f"{sha[:16]}-{stamp}"  # a unique name per build, so a rebuild never touches the environment in use
     try:
         _step(run, "uv venv", [uv, "venv", "--quiet", "--python", ">=3.11", str(env_dir)])
         _step(run, "uv pip install", [uv, "pip", "install", "--quiet", "--compile-bytecode", "--python", str(venv_python(env_dir)), str(wheel)])  # uv leaves no .pyc by default: the first start would compile them

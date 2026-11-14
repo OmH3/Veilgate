@@ -284,3 +284,37 @@ def test_posix_refuses_a_key_file_open_to_the_group() -> None:  # not run on the
     with pytest.raises(ApprovalAuthError, match="not restricted to your account"):
         load_approval_key()
     assert key.hex() == path.read_text(encoding="ascii")
+
+
+# SDDL prints well-known accounts as aliases. A CI runner runs as the built-in Administrator (RID 500), which comes back as `LA`: the file was
+# restricted to the right account and the text comparison refused it, which failed 206 tests on the Windows runners.
+@windows_only
+@pytest.mark.parametrize(
+    ("sddl", "expected"),
+    [
+        ("O:LAD:P(A;;FA;;;LA)", None),  # the built-in Administrator, owner and entry in alias form
+        ("O:BAD:P(A;;FA;;;LA)", None),
+        ("O:LAD:P(A;;FA;;;S-1-5-21-1-2-3-500)", "not full control for the current user"),  # another machine's Administrator is another account
+        ("O:LAD:P(A;;FA;;;LG)", "not full control for the current user"),  # the Guest account (RID 501)
+        ("O:LAD:P(A;;FR;;;LA)", "not full control for the current user"),  # right account, not full control
+        ("O:LGD:P(A;;FA;;;LA)", "is owned by"),
+        ("O:LAD:P(A;;FA;;;ZZ)", "not full control for the current user"),  # text the system cannot resolve never matches
+    ],
+)
+def test_an_alias_for_the_current_account_is_recognised_and_no_other_alias_is(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sddl: str, expected: str | None) -> None:
+    administrator = file_access._canonical_sid("LA")
+    assert re.fullmatch(r"S-1-5-21-\d+-\d+-\d+-500", administrator), administrator
+    monkeypatch.setattr(file_access, "current_user_sid", lambda: administrator)  # as if the process ran as the built-in Administrator
+    monkeypatch.setattr(file_access, "_read_sddl", lambda _path: sddl)
+    problem = file_access.access_problem(tmp_path / "any")
+    assert (problem is None) if expected is None else (problem is not None and expected in problem), problem
+
+
+@windows_only
+def test_an_ordinary_account_does_not_pass_as_the_alias_of_another(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    ours = file_access.current_user_sid()
+    if ours == file_access._canonical_sid("LA"):
+        pytest.skip("this test runs as the built-in Administrator, where LA is the current account")
+    monkeypatch.setattr(file_access, "_read_sddl", lambda _path: f"O:{ours}D:P(A;;FA;;;LA)")
+    problem = file_access.access_problem(tmp_path / "any")
+    assert problem is not None and "not full control for the current user" in problem
