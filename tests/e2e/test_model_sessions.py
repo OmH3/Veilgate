@@ -12,7 +12,7 @@ How this file works
 What each approval test validates (do not read more into it)
 - SIGNED-STORE: the held call was decided by the companion code path (`companion_decide.py`) writing a signed decision to the SQLite store, with the
   gateway's approval timeout set to 5 s so that no native window opens. This proves the gateway honours a signed decision inside a real Claude Code session.
-- NOT validated here (NOT TESTED in a model session): the gateway's native approval window, the dashboard page, and the Tk companion window being operated
+- NOT validated here (NOT TESTED in a model session): the gateway's native approval window and the Tk companion window being operated
   by a person. Those were operated with real clicks only outside model sessions (W8 smoke test, `w8-approvals/smoke/SMOKE_RESULTS.md`).
 
 One-time login of the isolated profile (a terminal of your own; the credential lands in that folder, which must not be synced):
@@ -32,7 +32,7 @@ import pytest
 PROFILE = os.environ.get("VEILGATE_E2E_CLAUDE_PROFILE", "")
 HARNESS_DIR = Path(__file__).resolve().parents[1] / "model_harness"
 REPLAY = os.environ.get("VEILGATE_E2E_W9I_REPLAY", "")
-SIGNED_STORE = "SIGNED-STORE validation (companion code path, 5 s gateway timeout); not the native window, dashboard or companion UI"
+SIGNED_STORE = "SIGNED-STORE validation (companion code path, 5 s gateway timeout); not the native window or the companion UI"
 
 
 def blocked_reason() -> str | None:

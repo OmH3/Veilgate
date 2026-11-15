@@ -871,23 +871,6 @@ wheels = [
 ]
 
 [[package]]
-name = "fastapi"
-version = "0.147.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "annotated-doc" },
-    { name = "opentelemetry-api" },
-    { name = "pydantic" },
-    { name = "starlette" },
-    { name = "typing-extensions" },
-    { name = "typing-inspection" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/6a/38/4192e2419d30c5f5b2fcda883c50ae3c04ac5b6bdee3ac6a95a00b022824/fastapi-0.147.0.tar.gz", hash = "sha256:c144ac6633b7f498ab98c8f001c7e60c8430df3f9bc6126fe2e0e2e26f790fdd", size = 482428, upload-time = "2026-10-19T09:48:55.347Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/5c/1e/c62fb06c38330bf324527afee58757d576ce7f576a5bca147daaa1a055f0/fastapi-0.147.0-py3-none-any.whl", hash = "sha256:d92fc67613e67c3c63c8d3e9bb8c9b237fda94acd9e9a9acb9daa1ec578e8dcf", size = 145077, upload-time = "2026-10-19T09:48:53.747Z" },
-]
-
-[[package]]
 name = "fastmcp"
 version = "4.1.1"
 source = { registry = "https://pypi.org/simple" }
@@ -3315,9 +3298,7 @@ source = { editable = "." }
 dependencies = [
     { name = "aiosqlite" },
     { name = "cryptography" },
-    { name = "fastapi" },
     { name = "fastmcp" },
-    { name = "jinja2" },
     { name = "keyring" },
     { name = "numpy" },
     { name = "phonenumbers" },
@@ -3329,15 +3310,9 @@ dependencies = [
     { name = "rich" },
     { name = "tiktoken" },
     { name = "typer" },
-    { name = "uvicorn" },
 ]
 
 [package.optional-dependencies]
-dashboard = [
-    { name = "fastapi" },
-    { name = "jinja2" },
-    { name = "uvicorn" },
-]
 dev = [
     { name = "anyio" },
     { name = "faker" },
@@ -3350,6 +3325,7 @@ dev = [
     { name = "pytest-benchmark" },
     { name = "pytest-cov" },
     { name = "ruff" },
+    { name = "uvicorn" },
 ]
 model-harness = [
     { name = "pywinpty", marker = "sys_platform == 'win32'" },
@@ -3364,13 +3340,9 @@ requires-dist = [
     { name = "anyio", marker = "extra == 'dev'", specifier = ">=4" },
     { name = "cryptography", specifier = ">=44" },
     { name = "faker", marker = "extra == 'dev'", specifier = ">=30" },
-    { name = "fastapi", specifier = ">=0.115" },
-    { name = "fastapi", marker = "extra == 'dashboard'", specifier = ">=0.115" },
     { name = "fastmcp", specifier = ">=4.1.1,<5" },
     { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.28.1" },
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6" },
-    { name = "jinja2", specifier = ">=3.1" },
-    { name = "jinja2", marker = "extra == 'dashboard'", specifier = ">=3.1" },
     { name = "keyring", specifier = ">=25" },
     { name = "mcp", marker = "extra == 'dev'", specifier = ">=2" },
     { name = "mypy", marker = "extra == 'dev'" },
@@ -3391,10 +3363,9 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'" },
     { name = "tiktoken", specifier = ">=0.9" },
     { name = "typer", specifier = ">=0.15" },
-    { name = "uvicorn", specifier = ">=0.32" },
-    { name = "uvicorn", marker = "extra == 'dashboard'", specifier = ">=0.32" },
+    { name = "uvicorn", marker = "extra == 'dev'", specifier = ">=0.32" },
 ]
-provides-extras = ["presidio", "dashboard", "dev", "model-harness"]
+provides-extras = ["presidio", "dev", "model-harness"]
 
 [[package]]
 name = "wasabi"

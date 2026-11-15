@@ -37,10 +37,6 @@ class VeilgateSettings(BaseSettings):
         default=Path("./policy.learned.yaml"),
         description="Secondary file for interactive grants learned during development.",
     )
-    dashboard_port: int = Field(
-        default=7878,
-        description="Port for the FastAPI dashboard and HITL review modal.",
-    )
     http_port: int = Field(
         default=8765,
         description="Port for streamable HTTP MCP transport.",

@@ -3,7 +3,7 @@
 Covers: tool discovery, protected calls, approvals (deny / approve / approve-and-save), restart, bypass reporting, startup notices (SessionStart hook), and an
 interactive (pseudo-terminal) session. Synthetic servers and data, file-backed test keyring and approval key, offline marker ENV_FILE=/nonexistent. Everything installed
 into the profile (marketplace, plugin, user/local servers) is removed at the end. Approvals are decided through the SIGNED STORE (companion code path, 5 s gateway
-timeout), so the native window, dashboard and Tk companion are recorded as NOT_TESTED rows.
+timeout), so the native window and the Tk companion are recorded as NOT_TESTED rows.
 
 Do not call this directly: `run.ps1` builds the package and the engine environment first.
 Arguments: <out> <engine env Scripts dir> <dir with veilgate-plugin-*.zip> <profile> <claude bin dir> <uv cache dir>; env W9I_MODE=sessions|approval.
@@ -194,7 +194,7 @@ def interactive() -> None:
 
 def record_ui_not_tested() -> None:
     """Approvals in this harness are decided through the SIGNED STORE (companion code path, 5 s gateway timeout). Say plainly what that does not cover."""
-    for surface in ("the gateway's native approval window", "the dashboard approval page", "the Tk companion window"):
+    for surface in ("the gateway's native approval window", "the Tk companion window"):
         common.record(T, f"UI: {surface} operated by a person during a model session", "NOT_TESTED", "approvals here are decided through the signed store (companion code path); this surface was only operated outside model sessions (W8 smoke test)")
 
 

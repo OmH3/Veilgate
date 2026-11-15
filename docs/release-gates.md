@@ -6,7 +6,7 @@ This page lists what is deliberately not covered yet. A skip in the test suite m
 `tests/e2e/test_model_gaps.py` holds two tests that are skipped on purpose, whether or not a Claude Code profile is logged in:
 
 1. **NOT COVERED:** a server moved into the project's `.mcp.json` and held back by Claude Code's own approval dialog. The scenario was written for an earlier harness and never run.
-2. **NOT TESTED in a model session:** the gateway's native approval window, the dashboard approval page and the Tk companion window, operated by a person while a model session runs. The approval tests in `tests/e2e/test_model_sessions.py` are **signed-store validation**: the held call is decided through the companion code path with the gateway's approval timeout set to 5 s, so no window opens. Those three surfaces were operated with real clicks only outside model sessions.
+2. **NOT TESTED in a model session:** the gateway's native approval window and the Tk companion window, operated by a person while a model session runs. The approval tests in `tests/e2e/test_model_sessions.py` are **signed-store validation**: the held call is decided through the companion code path with the gateway's approval timeout set to 5 s, so no window opens. Those surfaces were operated with real clicks only outside model sessions.
 
 The five model-session tests need a logged-in, isolated Claude Code profile (`VEILGATE_E2E_CLAUDE_PROFILE`), Windows, `uv` and network access; otherwise they are skipped as BLOCKED. See `tests/model_harness/README.md`.
 

@@ -6,7 +6,7 @@ the decision, who decided, when, and any saved grant, so a signed decision canno
 changed request.
 
 The key lives in the OS keyring (service `veilgate-approvals`). With no usable keyring it lives in a file readable only by the current user
-(`VEILGATE_APPROVAL_KEY_FILE`, default next to the vault key). The gateway, the dashboard and the desktop companion all load it the same
+(`VEILGATE_APPROVAL_KEY_FILE`, default next to the vault key). The gateway and the desktop companion both load it the same
 way, so no credential is ever copied by hand.
 
 The file is never trusted on its word: a new one is created empty, restricted to the current user (identified by the process's own token, see

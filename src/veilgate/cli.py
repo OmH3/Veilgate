@@ -6,15 +6,12 @@ import json
 import os
 import shlex
 import shutil
-import threading
 import time
-import webbrowser
 from pathlib import Path
 from typing import Annotated
 
 import numpy as np
 import typer
-import uvicorn
 import yaml
 from rich.console import Console
 from rich.table import Table
@@ -28,13 +25,10 @@ from veilgate.adopt import (
     restore,
     run_adoption,
 )
-from veilgate.approval_auth import ApprovalAuthError
 from veilgate.build_info import build_info, package_digest
 from veilgate.config.policy_loader import PolicyLoader
 from veilgate.config.policy_models import Transport, UpstreamSpec, VeilgatePolicy
 from veilgate.config.settings import VeilgateSettings
-from veilgate.dashboard.app import create_dashboard_app
-from veilgate.dashboard.auth import DashboardAuth
 from veilgate.exceptions import ConfigError
 from veilgate.exceptions.types import UpstreamError
 from veilgate.gateway import create_gateway_pipeline, create_gateway_server
@@ -758,36 +752,6 @@ def catalog_impl(
         console.print(table)
 
     asyncio.run(_catalog())
-
-
-@app.command()
-def dashboard(
-    config: Annotated[Path, typer.Option("--config", "-c", help="Path to policy.yaml")] = Path("./policy.yaml"),
-    port: Annotated[int, typer.Option("--port", "-p", help="Dashboard HTTP port")] = 8765,
-    db: Annotated[Path | None, typer.Option("--db", help="Explicit path to SQLite database")] = None,
-    no_browser: Annotated[bool, typer.Option("--no-browser", help="Print a one-time launch URL instead of opening the browser")] = False,
-) -> None:
-    """Launch the Veilgate operator and reviewer dashboard.
-
-    The dashboard needs a session: this command opens the browser with a one-time code that the page exchanges for a session token, so
-    nothing is copied by hand. A page opened without it cannot read or decide approvals.
-    """
-    settings = VeilgateSettings(policy_path=config, db_path=db) if db else VeilgateSettings(policy_path=config)
-    mgr = DatabaseManager(settings.db_path)
-    asyncio.run(mgr.initialize())
-    try:
-        auth = DashboardAuth()
-        app_instance = create_dashboard_app(mgr, auth=auth)
-    except ApprovalAuthError as e:
-        typer.echo(f"Cannot start the dashboard: {e}", err=True)
-        raise typer.Exit(code=1) from e
-    typer.echo(f"Starting Veilgate Dashboard on http://localhost:{port} (Database: {settings.db_path})")
-    launch_url = f"http://127.0.0.1:{port}/#code={auth.new_launch_code()}"
-    if no_browser:
-        typer.echo(f"One-time launch URL (valid for a minute, works once): {launch_url}")
-    else:
-        threading.Timer(1.0, webbrowser.open, args=(launch_url,)).start()
-    uvicorn.run(app_instance, host="127.0.0.1", port=port, log_level="info")
 
 
 @app.command()

@@ -24,7 +24,7 @@ As AI agents connect to databases, filesystems, and external APIs via MCP, they 
 
 - **Cryptographic Data Minimization (`protect` & `drop`):** Intercepts sensitive fields and inline PII/secrets, encrypts raw values locally in an AES-256-GCM vault, and replaces them with format-preserving synthetic tokens (`<vg:SALARY:101YJQ>`, `<vg:SSN:F36N37>`) while stripping unnecessary bloat fields.
 - **Cross-MCP Taint Tracking & Egress Guard:** Tracks token provenance across MCP servers and blocks unauthorized attempts to pass vaulted tokens into external or untrusted sinks (`TAINT_ARG_GUARD_BLOCKED`), while transparently rehydrating authorized tokens for trusted internal tools.
-- **Native Human-in-the-Loop (HITL) Approval Modal & Web Dashboard:** Pauses guarded or high-risk tool calls and prompts the human reviewer via an always-on-top native GUI popup modal (or the local web dashboard) with **`[1] Allow Once`**, **`[2] Allow Always`**, or **`[3] Deny`**.
+- **Native Human-in-the-Loop (HITL) Approval Modal:** Pauses guarded or high-risk tool calls and prompts the human reviewer via an always-on-top native GUI popup modal (or the desktop companion) with **`[1] Allow Once`**, **`[2] Allow Always`**, or **`[3] Deny`**.
 - **Lossless Context Diet:** Compacts verbose JSON schemas and uses BM25 adaptive search (`veilgate_search_tools`) to keep agent context windows lean.
 - **Rug-Pull & Prompt Injection Defense:** Pins SHA-256 tool schema fingerprints and scans descriptions for hidden instructions or Unicode tag smuggling.
 - **Tamper-Evident Audit Ledger:** Records every discovery, tool call, token transformation, and approval decision in an append-only, HMAC/SHA-256 hash-chained SQLite WAL ledger.
@@ -145,7 +145,7 @@ veilgate adopt --client cursor --output policy.yaml
 
 ## Interactive Human-in-the-Loop (HITL) Approvals
 
-When an AI agent invokes a tool marked with `require_approval: true` (or an external egress tool), Veilgate pauses the call and displays a native authorization modal (and queues the request in the local dashboard):
+When an AI agent invokes a tool marked with `require_approval: true` (or an external egress tool), Veilgate pauses the call and displays a native authorization modal (and queues the request for the desktop companion):
 
 | Option | Decision State | Behavior |
 | :--- | :--- | :--- |
@@ -175,9 +175,6 @@ veilgate catalog list --config policy.yaml
 # Test how Veilgate will classify a tool or sanitize a sample JSON payload
 veilgate explain db.query --config policy.yaml
 veilgate explain '{"customer": "Alice", "salary": "$145,000", "debug_trace": " verbose "}' --config policy.yaml
-
-# Launch the local web observability and review dashboard (http://127.0.0.1:8765)
-veilgate dashboard --config policy.yaml --port 8765
 
 # Verify the cryptographic integrity of the SHA-256 audit hash chain
 veilgate audit verify --db veilgate.db

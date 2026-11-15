@@ -15,10 +15,8 @@ from unittest.mock import MagicMock
 import keyring
 import pytest
 from _helpers.memory_keyring import MemoryKeyring
-from fastapi.testclient import TestClient
-from typer.testing import CliRunner
 
-from veilgate import approval_auth, cli
+from veilgate import approval_auth
 from veilgate.approval_auth import (
     KEYRING_SERVICE,
     KEYRING_USER,
@@ -29,8 +27,6 @@ from veilgate.approval_auth import (
 from veilgate.config.policy_loader import PolicyLoader
 from veilgate.config.policy_models import VeilgatePolicy
 from veilgate.config.settings import VeilgateSettings
-from veilgate.dashboard.app import create_dashboard_app
-from veilgate.dashboard.auth import DashboardAuth
 from veilgate.desktop_approvals import ApprovalStore
 from veilgate.gateway import create_gateway_pipeline
 from veilgate.repositories.approval_repo import ApprovalRepository
@@ -385,197 +381,6 @@ async def test_a_decision_that_was_not_recorded_saves_no_permanent_grant(db: Dat
     await create(service.approval_repo, "appr_live")
     await service.decide_request("appr_live", "2")
     loader.append_learned_grant.assert_called_once()
-
-
-# --- the dashboard API ---------------------------------------------------------------------------------------------------------------
-
-
-@pytest.fixture
-def dashboard(db: DatabaseManager, signer: DecisionSigner) -> tuple[TestClient, DashboardAuth]:
-    auth = DashboardAuth()
-    return TestClient(create_dashboard_app(db, signer=signer, auth=auth), base_url=HOST), auth
-
-
-def bearer(auth: DashboardAuth) -> dict[str, str]:
-    return {"Authorization": f"Bearer {auth.session_token}"}
-
-
-API_CALLS = [
-    ("GET", "/api/v1/approvals"),
-    ("GET", "/api/v1/events"),
-    ("GET", "/api/v1/sessions"),
-    ("GET", "/api/v1/metrics/summary"),
-    ("POST", "/api/v1/approvals/appr_x/decision"),
-]
-
-
-@pytest.mark.parametrize("method,path", API_CALLS)
-def test_the_api_refuses_calls_without_the_session_token(dashboard: tuple[TestClient, DashboardAuth], method: str, path: str) -> None:
-    client, _ = dashboard
-    for headers in ({}, {"Authorization": "Bearer wrong"}, {"Authorization": "Basic abc"}, {"Authorization": ""}):
-        response = client.request(method, path, headers=headers, json={"decision": "APPROVED"})
-        assert response.status_code == 401, (headers, response.text)
-
-
-@pytest.mark.anyio
-async def test_an_unauthenticated_decision_leaves_the_request_pending_and_the_held_call_times_out(
-    service: ApprovalService, dashboard: tuple[TestClient, DashboardAuth]
-) -> None:
-    client, auth = dashboard
-    short = ApprovalService(service.approval_repo, MagicMock(spec=PolicyLoader), timeout_seconds=1, signer=service.signer)
-    task = ask(short)
-    pending = await wait_pending(short.approval_repo)
-    path = f"/api/v1/approvals/{pending[0].approval_id}/decision"
-    assert (await asyncio.to_thread(client.post, path, json={"decision": "APPROVED"})).status_code == 401
-    assert (await asyncio.to_thread(client.post, path, json={"decision": "APPROVED"}, headers={"Authorization": "Bearer x"})).status_code == 401
-    still = await short.approval_repo.get(pending[0].approval_id)
-    assert still is not None and still.status == "PENDING"
-    assert (await task).status == "EXPIRED"  # fail closed
-    assert auth.session_token  # (the token was never used)
-
-
-@pytest.mark.anyio
-async def test_a_dashboard_decision_with_the_token_is_accepted_by_the_gateway(
-    service: ApprovalService, dashboard: tuple[TestClient, DashboardAuth]
-) -> None:
-    client, auth = dashboard
-    task = ask(service)
-    pending = await wait_pending(service.approval_repo)
-    response = await asyncio.to_thread(
-        client.post, f"/api/v1/approvals/{pending[0].approval_id}/decision", json={"decision": "APPROVED"}, headers=bearer(auth)
-    )
-    assert response.status_code == 200 and response.json()["decided_by"] == "dashboard_reviewer"
-    decision = await task
-    assert decision.status == "APPROVED" and decision.decided_by == "dashboard_reviewer"
-
-
-@pytest.mark.anyio
-async def test_the_caller_cannot_choose_who_decided_or_what_is_saved(
-    service: ApprovalService, dashboard: tuple[TestClient, DashboardAuth]
-) -> None:
-    client, auth = dashboard
-    task = ask(service)
-    pending = await wait_pending(service.approval_repo)
-    response = await asyncio.to_thread(
-        client.post,
-        f"/api/v1/approvals/{pending[0].approval_id}/decision",
-        json={"decision": "APPROVED_AND_SAVED", "decided_by": "ceo@example.invalid", "learned_grant": "*"},
-        headers=bearer(auth),
-    )
-    assert response.status_code == 200
-    stored = await service.approval_repo.get(pending[0].approval_id)
-    assert stored is not None
-    assert (stored.decided_by, stored.learned_grant) == ("dashboard_reviewer", "mailer.send_email")
-    assert (await task).status == "APPROVED_AND_SAVED"
-
-
-@pytest.mark.anyio
-async def test_the_dashboard_refuses_a_second_decision_and_an_expired_one(
-    dashboard: tuple[TestClient, DashboardAuth], db: DatabaseManager, signer: DecisionSigner
-) -> None:
-    client, auth = dashboard
-    repo = ApprovalRepository(db, signer=signer)
-    await create(repo, "appr_a")
-    await create(repo, "appr_old", expires_in=-1)
-
-    def post(approval_id: str, decision: str = "APPROVED") -> int:
-        return client.post(f"/api/v1/approvals/{approval_id}/decision", json={"decision": decision}, headers=bearer(auth)).status_code
-
-    assert await asyncio.to_thread(post, "appr_a", "DENIED") == 200
-    assert await asyncio.to_thread(post, "appr_a", "APPROVED") == 409
-    assert await asyncio.to_thread(post, "appr_old") == 410
-    assert await asyncio.to_thread(post, "appr_missing") == 404
-    assert await asyncio.to_thread(post, "appr_a", "MAYBE") == 400
-    record = await repo.get("appr_a")
-    assert record is not None and record.status == "DENIED"
-
-
-def test_a_launch_code_works_once(dashboard: tuple[TestClient, DashboardAuth]) -> None:
-    client, auth = dashboard
-    code = auth.new_launch_code()
-    first = client.post("/auth/exchange", json={"code": code})
-    assert first.status_code == 200 and first.json()["token"] == auth.session_token
-    assert client.post("/auth/exchange", json={"code": code}).status_code == 401  # replay
-    assert client.post("/auth/exchange", json={"code": "guess"}).status_code == 401
-    assert client.get("/api/v1/approvals", headers={"Authorization": f"Bearer {first.json()['token']}"}).status_code == 200
-
-
-def test_an_expired_launch_code_is_refused(db: DatabaseManager, signer: DecisionSigner) -> None:
-    auth = DashboardAuth(launch_code_seconds=-1)
-    client = TestClient(create_dashboard_app(db, signer=signer, auth=auth), base_url=HOST)
-    assert client.post("/auth/exchange", json={"code": auth.new_launch_code()}).status_code == 401
-
-
-def test_two_dashboards_do_not_share_a_token() -> None:
-    assert DashboardAuth().session_token != DashboardAuth().session_token
-
-
-def test_another_site_cannot_reach_the_dashboard(dashboard: tuple[TestClient, DashboardAuth]) -> None:
-    client, auth = dashboard
-    rebound = client.get("/api/v1/approvals", headers={**bearer(auth), "Host": "evil.example"})
-    assert rebound.status_code == 400  # DNS rebinding: a foreign Host header is not served at all
-    cross = client.get("/api/v1/approvals", headers={**bearer(auth), "Origin": "https://evil.example"})
-    assert "access-control-allow-origin" not in cross.headers  # no CORS: the page cannot be read cross-origin
-    preflight = client.options(
-        "/api/v1/approvals/appr_x/decision",
-        headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "authorization"},
-    )
-    assert "access-control-allow-origin" not in preflight.headers
-
-
-def test_the_page_carries_no_credential_and_sends_the_token(dashboard: tuple[TestClient, DashboardAuth]) -> None:
-    client, auth = dashboard
-    page = client.get("/")
-    assert page.status_code == 200
-    assert auth.session_token not in page.text and KEY.hex() not in page.text
-    assert "Authorization: 'Bearer '" in page.text.replace('"', "'") or "'Bearer ' + sessionToken" in page.text
-    assert "fetch('/api/v1" not in page.text and "fetch(`/api/v1" not in page.text  # every call goes through the authorised helper
-    assert "learned_grant" not in page.text  # the page no longer chooses the saved grant
-
-
-# --- the dashboard command wires it up without anything to copy -----------------------------------------------------------------------
-
-
-def test_the_dashboard_command_opens_the_browser_with_a_one_time_code(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    started: dict[str, Any] = {}
-    opened: list[str] = []
-    monkeypatch.setattr(cli.uvicorn, "run", lambda app, **kwargs: started.update(app=app, **kwargs))
-    monkeypatch.setattr(cli.webbrowser, "open", lambda url: opened.append(url))
-
-    class Immediate:
-        def __init__(self, delay: float, function: Any, args: tuple[Any, ...]) -> None:  # noqa: ARG002 - mirrors threading.Timer
-            self.function, self.args = function, args
-
-        def start(self) -> None:
-            self.function(*self.args)
-
-    monkeypatch.setattr(cli.threading, "Timer", Immediate)
-    result = CliRunner().invoke(cli.app, ["dashboard", "--db", str(tmp_path / "d.db"), "--config", str(tmp_path / "policy.yaml"), "--port", "8799"])
-    assert result.exit_code == 0, result.output
-    assert started["host"] == "127.0.0.1"
-    assert len(opened) == 1 and opened[0].startswith("http://127.0.0.1:8799/#code=")
-    code = opened[0].split("#code=")[1]
-    assert code not in result.output  # opening the browser prints nothing secret
-    client = TestClient(started["app"], base_url=HOST)
-    assert client.get("/api/v1/approvals").status_code == 401
-    token = client.post("/auth/exchange", json={"code": code}).json()["token"]
-    assert client.get("/api/v1/approvals", headers={"Authorization": f"Bearer {token}"}).status_code == 200
-    assert client.post("/auth/exchange", json={"code": code}).status_code == 401
-
-
-def test_no_browser_prints_the_launch_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cli.uvicorn, "run", lambda *_args, **_kwargs: None)
-    result = CliRunner().invoke(cli.app, ["dashboard", "--no-browser", "--db", str(tmp_path / "d.db"), "--config", str(tmp_path / "policy.yaml")])
-    assert result.exit_code == 0 and "#code=" in result.output
-
-
-def test_the_dashboard_command_fails_clearly_when_no_approval_key_can_be_stored(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    blocker = tmp_path / "file"
-    blocker.write_text("x", encoding="utf-8")
-    monkeypatch.setenv(approval_auth.KEY_FILE_ENV, str(blocker / "approval.key"))
-    monkeypatch.setattr(cli.uvicorn, "run", lambda *_args, **_kwargs: pytest.fail("must not start"))
-    result = CliRunner().invoke(cli.app, ["dashboard", "--db", str(tmp_path / "d.db"), "--config", str(tmp_path / "policy.yaml")])
-    assert result.exit_code == 1 and "Cannot start the dashboard" in result.output
 
 
 # --- the desktop companion -----------------------------------------------------------------------------------------------------------

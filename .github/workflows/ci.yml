@@ -38,7 +38,7 @@ jobs:
         run: uv python install ${{ matrix.python-version }}
 
       - name: Install dependencies
-        run: uv sync --python ${{ matrix.python-version }} --extra dev --extra dashboard
+        run: uv sync --python ${{ matrix.python-version }} --extra dev
 
       - name: Run unit and security tests
         run: uv run pytest tests/unit tests/security -q
@@ -79,7 +79,7 @@ jobs:
         run: uv python install 3.11
 
       - name: Install dependencies
-        run: uv sync --python 3.11 --extra dev --extra dashboard
+        run: uv sync --python 3.11 --extra dev
 
       # Real CLI and gateway as child processes, no model calls. Tests marked `model` skip as BLOCKED by login; -rs lists them.
       - name: Run end-to-end scenarios

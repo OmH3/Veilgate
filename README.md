@@ -29,7 +29,7 @@ Veilgate eliminates these risks with a **zero-trust, fail-closed security archit
 - **Lossless Context Diet:** Dynamically prunes bloated schemas and applies BM25 adaptive ranking to keep prompts lean and fast.
 - **Cryptographic Data Minimization:** Intercepts sensitive PII/secrets, stores them locally in an AES-256-GCM vault, and injects format-preserving synthetic tokens (`<vg:TYPE:ID>`) into LLM prompts.
 - **Taint-Aware Egress Enforcement:** Tracks data origin and halts unauthorized token re-hydration into external sinks.
-- **Interactive Human-in-the-Loop (HITL) Review:** Prompts developers via terminal or the sleek web dashboard with `⚡ Allow Once`, `🛡️ Allow Always`, or `✕ Deny`.
+- **Interactive Human-in-the-Loop (HITL) Review:** Prompts developers through a native popup or the desktop companion with `⚡ Allow Once`, `🛡️ Allow Always`, or `✕ Deny`.
 - **Tamper-Evident SHA-256 Audit Trail:** Cryptographically hash-chains every discovery, call, token transformation, and approval in a local SQLite WAL ledger.
 
 ---
@@ -69,7 +69,6 @@ flowchart TD
     Pipeline --> Vault
     Pipeline --> Audit
     Pipeline --> Policy
-    HITL <-->|"WebSocket / REST API"| Dashboard["Local Web Dashboard (Port 8765)"]
     Pipeline <-->|"Safe Filtered Calls"| UpstreamMCP
 ```
 
@@ -85,8 +84,7 @@ flowchart TD
 | `src/veilgate/services/` | Modular domain services: `AclService`, `ApprovalService`, `TaintService`, `MinimizerService`, `DietService`, `CatalogService`. |
 | `src/veilgate/security/` | Cryptographic primitives: AES-256-GCM envelope encryption, OS keyring integration, and blind hashing. |
 | `src/veilgate/repositories/` | Async SQLite repositories for sessions, tool catalog entries, approval states, and immutable audit logs. |
-| `src/veilgate/dashboard/` | Local FastAPI & Jinja2 monitoring dashboard featuring live metrics, interactive HITL approval queue, and audit trail stream. |
-| `src/veilgate/cli.py` | Rich Typer CLI powering `run`, `dashboard`, `init`, `adopt`, `keygen`, and `audit`. |
+| `src/veilgate/cli.py` | Rich Typer CLI powering `run`, `init`, `adopt`, `keygen`, and `audit`. |
 | `tests/` | Comprehensive test suite containing unit tests, hypothesis property tests, and the A1–A16 security attack catalog. |
 
 ---
@@ -119,9 +117,6 @@ Install Veilgate directly from [PyPI](https://pypi.org/project/veilgate/):
 # Standard installation
 pip install veilgate
 
-# With web observability dashboard extras
-pip install "veilgate[dashboard]"
-
 # Or run directly via uv without installing:
 uvx veilgate --help
 ```
@@ -137,13 +132,13 @@ Clone the repository and synchronize dependencies into an isolated virtual envir
 git clone https://github.com/OmH3/Veilgate.git
 cd veilgate
 
-# Install with development and dashboard extras
-uv sync --extra dev --extra dashboard
+# Install with development extras
+uv sync --extra dev
 
 # Alternatively with standard pip
 python -m venv .venv
 source .venv/bin/activate  # On Windows: .venv\Scripts\activate
-pip install -e ".[dev,dashboard]"
+pip install -e ".[dev]"
 ```
 
 Generate your master cryptographic key:
@@ -179,22 +174,11 @@ Start the proxy gateway in foreground mode:
 uv run veilgate run --config policy.yaml
 ```
 
-### 4. Launch the Live Observability Dashboard
-Start the local review and monitoring dashboard:
-```bash
-uv run veilgate dashboard --config policy.yaml --port 8765
-```
-The command opens your browser with a one-time launch code that the page exchanges for a session token, so there is nothing to copy; a page opened without it cannot read or decide approvals. Use `--no-browser` to print the one-time launch URL instead.
-
 ---
 
 ## Interactive Human-in-the-Loop (HITL) Approvals
 
 Veilgate treats egress and unallowed tools with zero trust. Whenever an agent attempts to invoke a tool that lacks pre-approved authorization or touches external networks, execution is **automatically paused** and queued for developer review:
-
-<p align="center">
-  <img src="https://raw.githubusercontent.com/OmH3/Veilgate/main/docs/assets/dashboard-approval-preview.png" width="850" alt="Veilgate Approval Dashboard Preview" />
-</p>
 
 ### Decision Matrix
 
@@ -209,29 +193,11 @@ Veilgate treats egress and unallowed tools with zero trust. Whenever an agent at
 
 ### Who can approve
 
-Every decision, from the dashboard, the desktop companion (`veilgate.desktop_approvals`) or the gateway's own popup, is **signed** with a per-install approval key and the gateway honours only a decision that is signed, made before the request expired, and made on exactly the request it holds (tool, session, arguments hash and expiry). A request is decided once. The key lives in the OS keyring (service `veilgate-approvals`), or in a file readable only by your account (`VEILGATE_APPROVAL_KEY_FILE`, default next to the vault key) when no keyring is usable; the file is checked every time it is loaded and a key file that is not restricted to your account is refused, never used (delete it to get a new key); the gateway, dashboard and companion find it themselves.
+Every decision, from the desktop companion (`veilgate.desktop_approvals`) or the gateway's own popup, is **signed** with a per-install approval key and the gateway honours only a decision that is signed, made before the request expired, and made on exactly the request it holds (tool, session, arguments hash and expiry). A request is decided once. The key lives in the OS keyring (service `veilgate-approvals`), or in a file readable only by your account (`VEILGATE_APPROVAL_KEY_FILE`, default next to the vault key) when no keyring is usable; the file is checked every time it is loaded and a key file that is not restricted to your account is refused, never used (delete it to get a new key); the gateway and the companion find it themselves.
 
 This stops other users, web pages, and local processes that cannot read the key from approving a call, including by writing into the SQLite file. **It does not stop a process running as your own OS user:** it can read the keyring entry or key file and sign a decision. That includes an AI agent that has shell or file access under your account.
 
 The same boundary covers the policy files: `policy.yaml` and `policy.learned.yaml` are ordinary files protected only by filesystem permissions, so anything that can write them (you, or a process running as you) can change what needs approval. Keep them where only your account can write.
-
----
-
-## Live Web Dashboard & Observability
-
-The local-first dashboard (`http://localhost:8765`) gives developers complete visibility into agentic operations:
-
-1. **Minimization Metrics:**
-   - **Total Intercepted Calls:** Lifetime count of all MCP tool executions.
-   - **Blocked Exfiltrations:** Real-time count of blocked unauthorized calls or taint policy violations.
-   - **Tokens Minted:** Number of sensitive values safely anonymized into `<vg:TYPE:ID>`.
-   - **Pending Approvals:** Real-time count of calls awaiting human review.
-2. **Interactive Review Queue:**
-   - Visual cards detailing the tool name, session ID, reason code, and sanitized argument preview.
-   - Action buttons with real-time feedback.
-3. **Tamper-Evident Audit Stream:**
-   - Live stream of all gateway events chronologically ordered.
-   - Cryptographic SHA-256 hashes linking each row to its predecessor (`prev_hash`).
 
 ---
 

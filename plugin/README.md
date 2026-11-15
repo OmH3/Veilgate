@@ -88,7 +88,7 @@ to `guard.log` in the plugin data directory (`<profile>/plugins/data/veilgate-ve
 - Claude Code retried a refused plugin server once in every run (two log lines per attempt). That is observed, not documented.
 - `adopt` does not know about the plugin. It always writes the project entry; its `NOT SCANNED` line only mentions plugin servers.
 - Not scanned for direct servers: managed servers, servers from other plugins, claude.ai connectors.
-- Run on Windows with Claude Code 2.1.318 (package checks) and 2.1.319 (real model sessions, via `tests/model_harness/`) only. Approvals in those sessions were decided through the signed store; the native approval window, the dashboard and the Tk companion window were not operated by a person in a model session.
+- Run on Windows with Claude Code 2.1.318 (package checks) and 2.1.319 (real model sessions, via `tests/model_harness/`) only. Approvals in those sessions were decided through the signed store; the native approval window and the Tk companion window were not operated by a person in a model session.
 
 ## Two version numbers
 The plugin (`.claude-plugin/plugin.json`) and the engine wheel it bundles (`pyproject.toml`) have separate numbers and need not match. The plugin number names the package and keys the prepared engine environment; the wheel is tied to the plugin by its code digest (`build_release.py` refuses a wheel that is not the working tree's). See `docs/release-gates.md`.

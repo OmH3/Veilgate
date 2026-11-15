@@ -57,7 +57,7 @@ class ApprovalStore:
         if self.deadline(row) <= datetime.now(UTC):
             return False
         # Compare the exact displayed snapshot, and permit only PENDING -> decision.
-        # A competing watcher/dashboard cannot overwrite an already resolved call.
+        # A competing reviewer cannot overwrite an already resolved call.
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             if self.deadline(row) <= datetime.now(UTC):
