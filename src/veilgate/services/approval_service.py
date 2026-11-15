@@ -6,6 +6,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import time
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -33,23 +35,26 @@ def _ask_gui_or_terminal_choice(
     args: Mapping[str, Any],
     reason: str,
     timeout_seconds: int = 120,
+    cancel: threading.Event | None = None,
 ) -> str | None:
     """Prompt the developer via cross-platform native tkinter modal (Windows, macOS, Linux).
 
     Returns '1' (Allow once), '2' (Allow always), '3' (Deny), or None if no display is available.
+    The window is closed (and None returned) when `cancel` is set, which the caller does as soon as the request is decided elsewhere or expires (T14),
+    and when `timeout_seconds` pass.
     """
     # Skip launching GUI windows during short-timeout unit tests
     if timeout_seconds <= 5 or os.environ.get("PYTEST_CURRENT_TEST"):
         return None
 
-    # On Linux/Unix without DISPLAY or WAYLAND_DISPLAY, fall back to dashboard/CLI
+    # On Linux/Unix without DISPLAY or WAYLAND_DISPLAY, no popup (the companion can still decide)
     if sys.platform != "win32" and sys.platform != "darwin":
         if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
             return None
 
     try:
         args_json = json.dumps(dict(args), default=str, ensure_ascii=False)
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             [
                 sys.executable,
                 "-m",
@@ -59,12 +64,24 @@ def _ask_gui_or_terminal_choice(
                 reason,
                 args_json,
             ],
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             text=True,
-            timeout=timeout_seconds,
-            check=False,
         )
-        choice = (proc.stdout or "").strip()
+        deadline = time.monotonic() + timeout_seconds
+        try:
+            while True:
+                try:
+                    out, _ = proc.communicate(timeout=0.2)
+                    break
+                except subprocess.TimeoutExpired:
+                    if (cancel is not None and cancel.is_set()) or time.monotonic() >= deadline:
+                        return None
+        finally:
+            if proc.poll() is None:  # still open: decided elsewhere, expired, or an error above; never leave a window behind
+                proc.kill()
+                proc.communicate()
+        choice = (out or "").strip()
         if choice in ("1", "2", "3"):
             return choice
         return None
@@ -74,7 +91,7 @@ def _ask_gui_or_terminal_choice(
 
 
 class ApprovalService:
-    """Brokers human approval requests across cross-platform GUI modals, terminal prompts, and dashboard."""
+    """Brokers human approval requests across cross-platform GUI modals, terminal prompts, and the desktop companion."""
 
     def __init__(
         self,
@@ -184,6 +201,7 @@ class ApprovalService:
         ref: ToolRef,
         args: dict[str, Any],
         reason: str,
+        cancel: threading.Event | None = None,
     ) -> None:
         """Run cross-platform GUI popup in background thread and persist decision to repository."""
         try:
@@ -193,6 +211,7 @@ class ApprovalService:
                 args,
                 reason,
                 self.timeout_seconds,
+                cancel,
             )
             if choice is None:
                 return
@@ -212,7 +231,7 @@ class ApprovalService:
         session: SessionContext,
         reason: str,
     ) -> ApprovalDecision:
-        """Create approval request bound to canonical args_hash and await reviewer decision via GUI modal or Dashboard."""
+        """Create approval request bound to canonical args_hash and await reviewer decision via GUI modal or the desktop companion."""
         args_hash = compute_args_hash(args)
         approval_id = f"appr_{generate_crockford_token_id()}"
         own_summary_json = json.dumps({
@@ -235,8 +254,9 @@ class ApprovalService:
             f"args_hash={args_hash[:12]} -> launching native approval modal (timeout={self.timeout_seconds}s)"
         )
 
+        close_popup = threading.Event()  # set when this request ends for any reason: the popup must not outlive it (T14)
         prompt_task = asyncio.create_task(
-            self._handle_gui_prompt(approval_id, ref, args, reason)
+            self._handle_gui_prompt(approval_id, ref, args, reason, close_popup)
         )
 
         start = asyncio.get_event_loop().time()
@@ -267,7 +287,7 @@ class ApprovalService:
                                 decided_by="toctou_args_hash_mismatch",
                             )
 
-                    # Persist learned grant if "APPROVED_AND_SAVED" was chosen via Dashboard
+                    # Persist learned grant if "APPROVED_AND_SAVED" was chosen by another reviewer (the companion)
                     if record.status == "APPROVED_AND_SAVED" and record.decided_by != "developer_gui_modal":
                         pattern = record.learned_grant or ref.qualified
                         grant = LearnedGrant(
@@ -295,5 +315,6 @@ class ApprovalService:
                 decided_by="gateway_timeout",
             )
         finally:
+            close_popup.set()
             if not prompt_task.done():
                 prompt_task.cancel()

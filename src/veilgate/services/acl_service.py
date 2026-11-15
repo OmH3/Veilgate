@@ -98,7 +98,7 @@ class AclService:
                 if tool_rule.require_approval:
                     return AclDecision(
                         decision="REQUIRE_APPROVAL",
-                        reason=ReasonCode.APPROVAL_DENIED,
+                        reason=ReasonCode.APPROVAL_REQUIRED,  # the decision is unchanged; only the label of the pending request is accurate now (T15)
                         matched_rule=tool_rule.match,
                         matched_layer=PolicyLayer.USER,
                     )
