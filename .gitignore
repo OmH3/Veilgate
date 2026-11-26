@@ -58,3 +58,8 @@ Thumbs.db
 ehthumbs.db
 Desktop.ini
 .DS_Store
+
+# Local runs (#9): a dev policy in the repo root, and benchmark output (the harness code in benchmarks/ is tracked)
+/policy.yaml
+/policy.learned.yaml
+benchmarks/results/

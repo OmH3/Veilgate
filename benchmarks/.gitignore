@@ -1,0 +1,6 @@
+.tokenizer-cache/
+.sqlite-mcp-venv/
+results/smoke*/
+results/unit-test-tmp*/
+results/*/runtime/
+results/*/source-snapshot/
