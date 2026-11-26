@@ -25,10 +25,10 @@ Status: `OPEN` / `IN PROGRESS` / `DONE`. Deliberate gaps live in `release-gates.
 
 | # | Issue | Detail | Suggested action | Status |
 |---|---|---|---|---|
-| 7 | Stale package in dev venv | `.venv` has a non-editable `veilgate 0.1.1` that shadows `src/`; `build_release.py` fails with `No module named 'veilgate.build_info'` unless run with `PYTHONPATH=src`. | `uv pip install -e .` in the venv (or `uv sync`). | OPEN |
-| 8 | pytest from repo root errors | Collection hits `benchmarks/results/unit-test-tmp-01` (WinError 5, access denied). `pytest tests` works. | Add `testpaths = ["tests"]` to `[tool.pytest.ini_options]`, or delete that dir. | OPEN |
+| 7 | Stale package in dev venv | `.venv` has a non-editable `veilgate 0.1.1` that shadows `src/`; `build_release.py` fails with `No module named 'veilgate.build_info'` unless run with `PYTHONPATH=src`. | `uv pip install -e .` in the venv (or `uv sync`). Done 2026-11-27: `uv pip install -e .` replaced 0.1.1 with an editable install of the tree; `build_release.py` now runs without `PYTHONPATH=src`. | DONE |
+| 8 | pytest from repo root errors | Collection hits `benchmarks/results/unit-test-tmp-01` (WinError 5, access denied). `pytest tests` works. | Add `testpaths = ["tests"]` to `[tool.pytest.ini_options]`, or delete that dir. Done 2026-11-27: `testpaths` added; plain `pytest` from the root: 937 passed, 8 skipped, 4 xfailed. | DONE |
 | 9 | Untracked clutter | `src.zip`, `tests.zip`, PNGs, `rohan_veilgate_comic.html`, `benchmarks/` untracked in the repo root. | Move out or add to `.gitignore`. | OPEN |
-| 10 | Unpushed work | Branch `feature/claude-code-plugin-adopt` is 2 commits ahead of origin. | Push when ready. | OPEN |
+| 10 | Unpushed work | Branch `feature/claude-code-plugin-adopt` is 2 commits ahead of origin. | Push when ready. Pushed 2026-11-27 (`495858b..95c015d`). | DONE |
 
 ## Not yet verified
 

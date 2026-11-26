@@ -88,6 +88,8 @@ ignore = ["E501"]
 # `src` lets a fresh checkout run the tests without installing the package; `tests` makes `_helpers` and the e2e `harness` importable by a unique name;
 # `.` makes `from tests.fixtures...` work under the plain `pytest` command (only `python -m pytest` adds the working directory itself)
 pythonpath = ["src", "tests", "."]
+# only `tests`: collecting from the repo root walked into `benchmarks/results` (scratch dirs, access denied on Windows) (#8)
+testpaths = ["tests"]
 markers = [
     "e2e: starts the real CLI and gateway as child processes (no model calls); slow, run with -m e2e",
     "model: needs a logged-in Claude Code profile and spends tokens; skipped (BLOCKED) when it is not logged in",
