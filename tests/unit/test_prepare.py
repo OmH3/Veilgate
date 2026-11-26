@@ -39,6 +39,12 @@ runner = CliRunner()
 UV = "/fake/bin/uv"
 
 
+@pytest.fixture(autouse=True)
+def long_paths_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fake uv writes nothing deep, so the Windows path-limit check (#4) is kept out of the way; its own tests below call it directly."""
+    monkeypatch.setattr(prepare_module, "long_paths_enabled", lambda: True)
+
+
 def make_plugin(tmp_path: Path, body: bytes = b"x = 1" + chr(10).encode()) -> Path:
     root = tmp_path / "plugin"
     (root / "dist").mkdir(parents=True, exist_ok=True)
@@ -316,3 +322,33 @@ def test_two_builds_in_the_same_millisecond_get_different_environments(tmp_path:
     names = [prepare_engine(root, "0.1.6", data, UV, force=True, run=FakeUv()).prepared.env for _ in range(3)]
     assert len(set(names)) == 3
     assert [int(n.rpartition("-")[2]) for n in names] == sorted(int(n.rpartition("-")[2]) for n in names), "later builds still sort as newer"
+
+
+# ---- #4: the Windows path limit is checked before anything is built
+
+def test_a_too_deep_engine_is_refused_on_windows_without_long_paths() -> None:
+    deep = Path("C:/" + "p" * 140)
+    problem = prepare_module.path_limit_problem(deep, windows=True, long_paths=False)
+    assert problem is not None and "LongPathsEnabled" in problem and "CLAUDE_CONFIG_DIR" in problem and "Nothing was changed" in problem
+    assert prepare_module.path_limit_problem(deep, windows=True, long_paths=True) is None
+    assert prepare_module.path_limit_problem(deep, windows=False, long_paths=False) is None
+    assert prepare_module.path_limit_problem(Path("C:/" + "p" * 100), windows=True, long_paths=False) is None
+
+
+def test_the_refusal_comes_before_any_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = make_plugin(tmp_path)
+    monkeypatch.setattr(prepare_module, "long_paths_enabled", lambda: False)
+    monkeypatch.setattr(prepare_module.sys, "platform", "win32")
+    data = tmp_path / ("d" * 150)
+    uv = FakeUv()
+    with pytest.raises(ConfigError, match="Windows limit"):
+        prepare_engine(root, "0.1.10", data, UV, run=uv)
+    assert not (data / "engine").exists()
+
+
+def test_the_engine_directory_name_is_short(tmp_path: Path, reports: dict[str, object]) -> None:
+    root = make_plugin(tmp_path)
+    reports["wheel"] = wheel_digest(root / "dist" / "veilgate-0.1.3-py3-none-any.whl")
+    result = prepare_engine(root, "0.1.10", tmp_path / "data", UV, run=FakeUv())
+    sha, _, stamp = result.prepared.env.partition("-")
+    assert len(sha) == 8 and stamp.isdigit()

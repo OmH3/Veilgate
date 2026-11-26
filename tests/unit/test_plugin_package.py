@@ -7,6 +7,7 @@ profile is never read (CLAUDE_CONFIG_DIR points at tmp_path).
 
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -111,6 +112,37 @@ def test_the_plugin_version_is_read_from_the_manifest() -> None:
 def test_no_policy_means_no_gateway(tmp_path: Path) -> None:
     assert gateway_guard.main(["--", *FAKE_LAUNCHER]) == gateway_guard.EXIT_NO_POLICY
     assert "REFUSED no-policy" in guard_log(tmp_path)
+
+
+def talk(*messages: object) -> list[dict[str, object]]:
+    """Run the setup notice over in-memory stdio and return its replies."""
+    stdin = io.BytesIO(b"".join(json.dumps(m).encode() + b"\n" if not isinstance(m, bytes) else m for m in messages))
+    stdout = io.BytesIO()
+    gateway_guard.serve_notice("there is no policy.yaml in /p.", stdin, stdout)
+    return [json.loads(line) for line in stdout.getvalue().splitlines()]
+
+
+def test_without_a_policy_the_guard_serves_a_setup_notice_instead_of_failing() -> None:
+    init, notified, listed, called = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}, {"jsonrpc": "2.0", "method": "notifications/initialized"}, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "veilgate_status", "arguments": {}}}
+    replies = talk(init, notified, listed, called)
+    assert [r["id"] for r in replies] == [1, 2, 3]  # the notification gets no reply
+    assert replies[0]["result"]["protocolVersion"] == "2025-03-26" and replies[0]["result"]["serverInfo"]["name"] == "veilgate"
+    tools = replies[1]["result"]["tools"]
+    assert [t["name"] for t in tools] == ["veilgate_status"] and "NOT protecting" in tools[0]["description"]
+    text = replies[2]["result"]["content"][0]["text"]
+    assert "/veilgate:setup" in text and "no policy.yaml" in text and "adopt" not in text
+
+
+def test_the_setup_notice_answers_unknown_calls_and_bad_lines_with_errors() -> None:
+    replies = talk({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "crm_get_customer"}}, {"jsonrpc": "2.0", "id": 2, "method": "nope"}, {"jsonrpc": "2.0", "id": 3, "method": "ping"}, b"not json\n")
+    assert replies[0]["error"]["code"] == -32602 and replies[1]["error"]["code"] == -32601 and replies[2]["result"] == {} and replies[3]["error"]["code"] == -32700
+
+
+@pytest.mark.usefixtures("project")
+def test_the_no_policy_refusal_names_the_setup_command(tmp_path: Path) -> None:
+    gateway_guard.main([])
+    log = guard_log(tmp_path)
+    assert "/veilgate:setup" in log and "veilgate adopt" not in log and "setup notice" in log
 
 
 def test_an_existing_registration_means_no_second_gateway(project: Path, tmp_path: Path) -> None:

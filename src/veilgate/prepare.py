@@ -13,6 +13,10 @@ Rules:
   only after the new one has been verified, and a failed build is removed again.
 - After a success, older environments are removed except the most recent one.
 
+Windows path limit (#4): without long paths enabled, a file path over 259 characters cannot be created, and the deepest file in the environment sits about
+115 characters below it. A profile directory long enough to cross that would leave files out silently and break the engine with a confusing import error, so the
+build is refused up front with what to do instead. The environment's name is kept short (`<sha8>-<ms>`) for the same reason.
+
 Known limits: the record holds absolute paths of this machine (it lives in the data directory, not in the package). The environment's Python comes from uv (`>=3.11`); a machine
 with none installed makes uv download one. Disk: about 300 MB per environment, so up to two at a time.
 """
@@ -22,6 +26,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import zipfile
@@ -44,6 +49,9 @@ UV_MISSING = (
     "uv was not found on PATH. The Veilgate plugin needs uv (it runs the plugin's guard with `uv run`), and this step needs it to build the engine environment. "
     "Install it from https://docs.astral.sh/uv/ and run this again. Nothing was changed."
 )
+
+WINDOWS_MAX_PATH = 259  # MAX_PATH (260) less the terminating null
+ENV_DEEPEST_CHARS = 120  # longest file path inside a built environment, measured 114 (a beartype .pyc), plus margin
 
 Runner = Callable[[list[str], float], subprocess.CompletedProcess[str]]
 
@@ -127,6 +135,31 @@ def prepared_problem(prepared: Prepared | None, plugin_root: Path) -> str | None
     return None
 
 
+def long_paths_enabled() -> bool:
+    """Windows: whether the LongPathsEnabled policy is on. Unreadable counts as off."""
+    if sys.platform != "win32":
+        return True
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\FileSystem") as key:
+            return bool(winreg.QueryValueEx(key, "LongPathsEnabled")[0])
+    except OSError:
+        return False
+
+
+def path_limit_problem(env_dir: Path, windows: bool, long_paths: bool) -> str | None:
+    """Why the environment cannot be built at `env_dir` (Windows, long paths off, too deep), or None."""
+    deepest = len(str(env_dir)) + 1 + ENV_DEEPEST_CHARS
+    if not windows or long_paths or deepest <= WINDOWS_MAX_PATH:
+        return None
+    return (
+        f"The engine would be built at '{env_dir}' ({len(str(env_dir))} characters), so its deepest files would need about {deepest} characters, over the "
+        f"Windows limit of {WINDOWS_MAX_PATH}. Either enable long paths (as administrator: `reg add HKLM\\SYSTEM\\CurrentControlSet\\Control\\FileSystem /v "
+        "LongPathsEnabled /t REG_DWORD /d 1 /f`, then restart Claude Code) or use a shorter Claude Code config directory (CLAUDE_CONFIG_DIR). Nothing was changed."
+    )
+
+
 def _run(argv: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
     return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False, stdin=subprocess.DEVNULL)
 
@@ -161,7 +194,7 @@ def _write_record(data_dir: Path, prepared: Prepared) -> None:
 
 
 def _build_order(env_dir: Path) -> tuple[int, float]:
-    """Newest-build-first ordering key: the millisecond stamp in the name (`<sha16>-<ms>`, fixed when the environment was built). A directory's modification
+    """Newest-build-first ordering key: the millisecond stamp in the name (`<sha8>-<ms>`; `<sha16>-<ms>` before #4, fixed when the environment was built). A directory's modification
     time moves whenever anything touches the directory (a scanner, an indexer, a later file), so it only breaks ties and ranks names without a stamp last (T19)."""
     stamp = env_dir.name.rpartition("-")[2]
     return (int(stamp) if stamp.isdigit() else -1, env_dir.stat().st_mtime)
@@ -191,11 +224,14 @@ def prepare_engine(plugin_root: Path, plugin_version: str, data_dir: Path, uv: s
         if build is not None and build.source_digest == code:
             return PrepareResult(prepared=existing, built=False, seconds=round(time.time() - started, 1), pruned=[])
     engine = data_dir / ENGINE_DIR
+    problem = path_limit_problem(engine / f"{sha[:8]}-{time.time_ns() // 1_000_000}", sys.platform == "win32", long_paths_enabled())
+    if problem:
+        raise ConfigError(problem)
     engine.mkdir(parents=True, exist_ok=True)
     stamp = time.time_ns() // 1_000_000  # millisecond stamp; two builds in one millisecond (a fast machine, a fake uv) must not share a name,
-    while (engine / f"{sha[:16]}-{stamp}").exists():  # so move on to the next free one: the order by stamp still holds
+    while (engine / f"{sha[:8]}-{stamp}").exists():  # so move on to the next free one: the order by stamp still holds
         stamp += 1
-    env_dir = engine / f"{sha[:16]}-{stamp}"  # a unique name per build, so a rebuild never touches the environment in use
+    env_dir = engine / f"{sha[:8]}-{stamp}"  # a unique name per build, so a rebuild never touches the environment in use
     try:
         _step(run, "uv venv", [uv, "venv", "--quiet", "--python", ">=3.11", str(env_dir)])
         _step(run, "uv pip install", [uv, "pip", "install", "--quiet", "--compile-bytecode", "--python", str(venv_python(env_dir)), str(wheel)])  # uv leaves no .pyc by default: the first start would compile them

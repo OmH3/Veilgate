@@ -13,6 +13,16 @@ rules:
     allowed_sinks: "none"
     allow_external_egress: false
 
+  # Aadhaar by field name (#14): the value detector in pii-india only takes checksum-valid numbers, so a field named for Aadhaar is masked whatever it holds.
+  - stems:
+      - "aadhaar"
+      - "aadhar"
+    token_type: "AADHAAR"
+    sensitivity: "PII_HIGH"
+    action: "TOKENIZE"
+    allowed_sinks: "none"
+    allow_external_egress: false
+
   - stems:
       - "routing_number"
       - "bank_routing"

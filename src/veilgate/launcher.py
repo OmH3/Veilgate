@@ -108,7 +108,9 @@ def report_build(command: str, prefix: Sequence[str], timeout_seconds: float) ->
     except OSError as e:
         return None, f"it could not be started: {sanitize_error_text(str(e))}"
     if done.returncode != 0:
-        return None, f"it exited with code {done.returncode}: {sanitize_error_text(done.stderr or done.stdout, 160)}"
+        output = [line for line in (done.stderr or done.stdout).splitlines() if line.strip()]
+        # A traceback names its cause on the last line; the head ("Traceback (most recent call last)", file paths) would hide it (#4)
+        return None, f"it exited with code {done.returncode}: {sanitize_error_text(output[-1] if output else '', 300)}"
     try:
         return BuildInfo.model_validate(json.loads(done.stdout.strip().splitlines()[-1])), ""
     except (ValueError, IndexError):

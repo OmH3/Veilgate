@@ -302,3 +302,14 @@ def test_report_build_says_why_it_could_not(tmp_path: Path, mode: str, expected:
 def test_report_build_for_a_command_that_does_not_exist(tmp_path: Path) -> None:
     build, why = report_build(str(tmp_path / "no-such-veilgate"), [], 5)
     assert build is None and "was not found" in why
+
+
+def test_a_crashing_engine_names_the_cause_not_the_traceback_head() -> None:
+    """#4: a broken environment failed with a traceback whose head hid the missing module."""
+    import sys
+
+    from veilgate.launcher import report_build
+
+    crash = "import sys; sys.stderr.write('Traceback (most recent call last):' + chr(10) + '  File ' + 'x' * 300 + chr(10) + \"ModuleNotFoundError: No module named 'pydantic_settings.sources.providers.nested_secrets'\" + chr(10)); sys.exit(1)"
+    build, why = report_build(sys.executable, ["-c", crash], 30)
+    assert build is None and "No module named 'pydantic_settings.sources.providers.nested_secrets'" in why

@@ -40,6 +40,7 @@ logger = setup_logger("veilgate.services.minimizer_service")
 # Common sensitive key stems loaded for rapid matching
 DEFAULT_SENSITIVE_KEY_STEMS: list[tuple[list[str], str, SensitivityClass, SinkMacro, bool]] = [
     (["ssn", "social_security"], "SSN", SensitivityClass.PII_HIGH, SinkMacro.NONE, False),
+    (["aadhaar", "aadhar"], "AADHAAR", SensitivityClass.PII_HIGH, SinkMacro.NONE, False),
     (["routing_number", "bank_routing", "routing"], "BANK_ROUTING", SensitivityClass.PII_HIGH, SinkMacro.TRUSTED_READ, False),
     (["account_number", "bank_account", "iban"], "BANK_ACCOUNT", SensitivityClass.PII_HIGH, SinkMacro.TRUSTED_READ, False),
     (["api_key", "apikey", "secret_key", "password", "auth_token", "access_token"], "API_KEY", SensitivityClass.SECRET, SinkMacro.NONE, False),

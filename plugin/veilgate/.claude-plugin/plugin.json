@@ -1,7 +1,7 @@
 {
   "name": "veilgate",
   "displayName": "Veilgate",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "description": "Local-first privacy gateway for a project's MCP servers: masks PII and secrets in tool results and blocks them from leaving through outbound tools.",
   "author": { "name": "Veilgate Authors", "url": "https://github.com/OmH3" },
   "homepage": "https://github.com/OmH3/veilgate-plugin",

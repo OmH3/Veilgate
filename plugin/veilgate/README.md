@@ -18,7 +18,7 @@ Needs [uv](https://docs.astral.sh/uv/) on `PATH`. Update later with `claude plug
   `.mcp.json`, or in the user or local scope of Claude Code, keeps running directly and is reachable without Veilgate.
 - **That includes the case where the plugin starts without a hand-off.** If the project has a `policy.yaml` but nothing was handed off (`veilgate handoff`), the plugin
   starts the gateway beside the direct servers; any server that is both in the policy and still in `.mcp.json` is reachable twice, once without protection.
-- With no `policy.yaml` the plugin's gateway refuses to start and nothing in the project is protected.
+- With no `policy.yaml` the plugin starts no gateway and nothing in the project is protected. It still shows as connected, with one tool, `veilgate_status`, that says so and points to `/veilgate:setup` (from 0.1.11; before, it showed "Failed to connect").
 - The plugin only reports this, it does not change your files. At each start the guard writes `WARNING UNPROTECTED | ...` to `guard.log` (in the plugin's data
   directory), and a SessionStart hook prints a warning naming the servers that run outside Veilgate. Whether Claude Code shows that hook message in a session
   has not been verified. `veilgate handoff --dry-run` in the project lists the servers that bypass the gateway and refuses to hand off while they do.
@@ -56,7 +56,7 @@ A project with an adopted `veilgate` entry in `.mcp.json` is served by that entr
 
 What Claude Code shows is not the reason: a plugin that cannot start shows `Failed to connect: CONNECTION_CLOSED` (measured), and a server that never answers shows
 `connection timed out after 30000ms`. The reason is in `guard.log`, in the plugin's data directory, `<Claude Code config directory>/plugins/data/veilgate-<marketplace>/`:
-- `REFUSED not-prepared`: run `veilgate prepare` (needs uv, and network access once), then restart Claude Code. This is also what you see right after a plugin update.
+- `REFUSED not-prepared`: run `/veilgate:setup` (or `veilgate prepare`; needs uv, and network access once), then `/mcp` to reconnect. This is also what you see right after a plugin update. Until then the plugin shows as connected with only the `veilgate_status` tool.
 - `FAILED launcher-exited` / `FAILED launcher-not-started`: the prepared engine did not run; `veilgate prepare --force` builds a new one.
 - **uv missing:** nothing of the plugin can run, so it writes no log; the status is `CONNECTION_CLOSED` within a second or two. `veilgate prepare` and `veilgate handoff` say so
   clearly. Install uv and put it on `PATH` for Claude Code.

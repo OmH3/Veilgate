@@ -8,7 +8,7 @@ gateway on the project's `policy.yaml`. Local only: nothing here is published or
 | File | Role |
 |---|---|
 | `veilgate/.claude-plugin/plugin.json` | Plugin manifest |
-| `veilgate/scripts/gateway_guard.py` | The MCP server command: refuses to start a second or an empty gateway, else runs `<launcher> run --config <project>/policy.yaml` |
+| `veilgate/scripts/gateway_guard.py` | The MCP server command: refuses to start a second gateway; with no policy or no prepared engine serves a one-tool setup notice (`veilgate_status`); else runs `<launcher> run --config <project>/policy.yaml` |
 | `veilgate/commands/setup.md` | `/veilgate:setup`: runs `setup_project.py check`, shows the plan, asks, then runs `setup_project.py apply` |
 | `veilgate/scripts/setup_project.py` | Prepares the engine from the bundled wheel, then `adopt` + `handoff` with the prepared engine (no path typed); `check` writes nothing |
 | `build_marketplace.py` | Builds the local marketplace and the plugin's `.mcp.json` from the launcher `veilgate.launcher.resolve_launcher()` picks for the installed build, verified before anything is written |
