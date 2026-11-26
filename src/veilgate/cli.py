@@ -56,6 +56,13 @@ from veilgate.utils.logging_utils import setup_logger
 
 logger = setup_logger("veilgate.cli")
 
+PLUGIN_SETUP_ENV = "VEILGATE_PLUGIN_SETUP"  # set to "1" by the plugin's /veilgate:setup for the steps it runs itself
+
+
+def run_by_plugin_setup() -> bool:
+    """True when /veilgate:setup runs this command: it does the next steps itself, so hints telling the user to run them are left out."""
+    return os.environ.get(PLUGIN_SETUP_ENV) == "1"
+
 app = typer.Typer(
     name="veilgate",
     help="Veilgate: Local-First Zero-Trust MCP Privacy Firewall & Context-Diet Gateway.",
@@ -440,7 +447,7 @@ def adopt(
     echo_secrets()
     echo_launcher()
     echo_claude_code_scopes()
-    if client.lower() == "claude-code":
+    if client.lower() == "claude-code" and not run_by_plugin_setup():  # setup hands off right after, which removes this entry
         typer.echo(
             "Claude Code asks you to approve the new 'veilgate' project server the first time it starts in this project (`claude mcp get veilgate` "
             "shows 'Pending approval' until then); a non-interactive `claude -p` loads project servers without asking (per its documentation)."
@@ -486,6 +493,9 @@ def prepare(
         typer.echo(f"SUCCESS | Prepared the engine for {plugins[0]}: {prepared.executable} (code {prepared.code_digest}, {result.seconds:g} s).")
         if result.pruned:
             typer.echo(f"Removed older engine environments: {', '.join(result.pruned)}.")
+    if run_by_plugin_setup():
+        typer.echo("The plugin now starts this engine without contacting the package index (it still needs uv to run its guard).")
+        return
     typer.echo(
         "The plugin now starts this engine without contacting the package index (it still needs uv to run its guard). Next, use it for the project: "
         f"`{prepared.executable} adopt --client claude-code`, then `{prepared.executable} handoff`."

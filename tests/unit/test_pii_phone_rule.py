@@ -33,6 +33,22 @@ def test_plain_numbers_and_malformed_values_are_not_phones(value: str) -> None:
     assert not current_pattern().search(value)
 
 
+def india_pattern() -> re.Pattern[str]:
+    detectors = yaml.safe_load(PACK.with_name("pii-india.yaml").read_text(encoding="utf-8"))["detectors"]
+    return re.compile(next(d for d in detectors if d["id"] == "india_phone")["pattern"])
+
+
+@pytest.mark.parametrize("value", ["+91 98765 43210", "+91-98765-43210", "+91 9876543210", "+919876543210", "98765 43210", "98765-43210", "9876543210", "09876543210"])
+def test_india_phones_as_usually_written_are_phones(value: str) -> None:
+    """#13: a live session returned "+91 98765 43210" in plaintext; the old India rule allowed no separator inside the ten digits."""
+    assert india_pattern().search(value)
+
+
+@pytest.mark.parametrize("value", ["5876543210", "98765 4321", "98765  43210", "9876 543210", "+92 98765 43210", "1999", "987654321012"])
+def test_india_rule_rejects_wrong_shapes(value: str) -> None:
+    assert not india_pattern().search(value)
+
+
 @pytest.mark.parametrize("value", ["42", "1999", "250000", "99999999"])
 def test_the_old_rule_wrongly_called_these_phones(value: str) -> None:
     assert OLD_PATTERN.search(value), "this is the false positive the stricter rule removes"

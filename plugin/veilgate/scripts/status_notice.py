@@ -8,27 +8,38 @@ Standard library only (see `_state.py`). Not scanned: managed servers, servers f
 """
 
 import json
+import os
 import sys
 from pathlib import Path
 
+import gateway_guard
 from _state import POLICY_FILE, project_dir, scan_project
 
 SHOWN = 10
+SETUP = "Run /veilgate:setup to fix this in one step"
+
+
+def not_prepared(project: Path) -> str | None:
+    """When the plugin should serve the project but its engine is not prepared (first install, or after a plugin update), say so. Needs the data directory."""
+    if not os.environ.get("CLAUDE_PLUGIN_DATA") or not (project / POLICY_FILE).is_file():
+        return None
+    launcher, why = gateway_guard.prepared_launcher()
+    return None if launcher else f"VEILGATE: the plugin's gateway cannot start: {why}. {SETUP} (it prepares the engine; needs network access once)."
 
 
 def message(project: Path) -> str | None:
     found = scan_project(project)
     if not found.direct:
-        return None
+        return None if found.registrations else not_prepared(project)
     names = ", ".join(found.direct[:SHOWN]) + (f" and {len(found.direct) - SHOWN} more" if len(found.direct) > SHOWN else "")
     if not (project / POLICY_FILE).is_file():
-        state = f"There is no {POLICY_FILE} here, so the Veilgate plugin's gateway cannot start and NOTHING in this project is protected. Run `veilgate adopt --client claude-code`, then `veilgate handoff`."
+        state = f"There is no {POLICY_FILE} here, so the Veilgate plugin's gateway cannot start and NOTHING in this project is protected. {SETUP} (or run `veilgate adopt --client claude-code`, then `veilgate handoff`)."
     elif found.registrations:
-        state = f"A gateway entry in {found.registrations[0]} serves this project and the plugin stays idle, but the servers above were not moved behind it: run `veilgate adopt --client claude-code` to adopt them."
+        state = f"A gateway entry in {found.registrations[0]} serves this project and the plugin stays idle, but the servers above were not moved behind it: {SETUP} (or run `veilgate adopt --client claude-code` to adopt them)."
     else:
         state = (
             f"The plugin starts the gateway on {POLICY_FILE}, but nothing moved these servers behind it: any that are also in the policy are reachable twice, once "
-            "without protection. Run `veilgate handoff --dry-run` in the project to see which."
+            f"without protection. Run `veilgate handoff --dry-run` in the project to see which, or {SETUP[0].lower()}{SETUP[1:]}."
         )
     note = f" {found.note}." if found.note else ""
     return f"VEILGATE: {len(found.direct)} server(s) run OUTSIDE Veilgate and are not protected: {names}. {state}{note} Not scanned: managed servers, servers from other plugins, claude.ai connectors."

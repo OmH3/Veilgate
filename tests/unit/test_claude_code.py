@@ -103,6 +103,14 @@ def test_adopt_claude_code_rewires_the_project_file_and_reports_the_other_scopes
     assert state.read_bytes() == state_before  # the user and local scopes are never written
 
 
+def test_adopt_run_by_the_plugin_setup_leaves_out_the_approval_note(profile: Path, project: Path, tmp_path: Path) -> None:
+    """/veilgate:setup hands off right after adopt, which removes the project entry the note is about."""
+    write_state(profile, project, {}, {})
+    result = runner.invoke(app, ["adopt", "--client", "claude-code", "--mcp-json", str(project / ".mcp.json"), "-o", str(tmp_path / "policy.yaml")], env={"VEILGATE_PLUGIN_SETUP": "1"})
+    assert result.exit_code == 0, result.output
+    assert "Pending approval" not in result.output and "SUCCESS | Rewired" in result.output
+
+
 def test_adopt_claude_code_defaults_to_the_project_file_in_the_working_directory(
     profile: Path, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

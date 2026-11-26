@@ -9,13 +9,15 @@ gateway on the project's `policy.yaml`. Local only: nothing here is published or
 |---|---|
 | `veilgate/.claude-plugin/plugin.json` | Plugin manifest |
 | `veilgate/scripts/gateway_guard.py` | The MCP server command: refuses to start a second or an empty gateway, else runs `<launcher> run --config <project>/policy.yaml` |
+| `veilgate/commands/setup.md` | `/veilgate:setup`: runs `setup_project.py check`, shows the plan, asks, then runs `setup_project.py apply` |
+| `veilgate/scripts/setup_project.py` | Prepares the engine from the bundled wheel, then `adopt` + `handoff` with the prepared engine (no path typed); `check` writes nothing |
 | `build_marketplace.py` | Builds the local marketplace and the plugin's `.mcp.json` from the launcher `veilgate.launcher.resolve_launcher()` picks for the installed build, verified before anything is written |
 
 The generated `.mcp.json` holds absolute paths of this machine's environment (a local build is started through that environment's own
 executable, as `adopt` does), so the built marketplace is not stored here. A published release would be pinned through uvx instead; that path
 was not run.
 
-## Portable release candidate
+## Portable release (published as marketplace `veilgate` at github.com/OmH3/veilgate-plugin)
 
 `python plugin/build_release.py <output dir>` (a Python with veilgate installed and `uv` on PATH) builds `veilgate-marketplace-<version>/`, `veilgate-plugin-<version>.zip` and
 `SHA256SUMS.txt`. The gateway travels inside the plugin as a wheel built from the working tree (its code digest is checked against the tree's); the plugin's `.mcp.json`

@@ -87,7 +87,7 @@ def main(argv: list[str]) -> int:
     if prepared:
         launcher, why = prepared_launcher()
         if not launcher:
-            log(f"REFUSED not-prepared | {where} | {why}. Run `veilgate prepare` (it checks uv and needs network access once), then restart Claude Code")
+            log(f"REFUSED not-prepared | {where} | {why}. Run /veilgate:setup in Claude Code (or `veilgate prepare`; it checks uv and needs network access once), then reconnect with /mcp")
             return EXIT_NOT_PREPARED
     if found.direct:
         log(

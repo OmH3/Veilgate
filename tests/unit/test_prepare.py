@@ -298,6 +298,8 @@ def test_the_command_reports_a_preparation_and_the_next_steps(tmp_path: Path, mo
     assert "without contacting the package index" in result.output and "handoff" in result.output
     again = runner.invoke(app, ["prepare"])
     assert again.exit_code == 0 and "Already prepared" in again.output
+    from_setup = runner.invoke(app, ["prepare"], env={"VEILGATE_PLUGIN_SETUP": "1"})  # /veilgate:setup runs adopt and handoff itself
+    assert from_setup.exit_code == 0 and "Already prepared" in from_setup.output and "handoff" not in from_setup.output
 
 
 def test_the_command_refuses_when_the_plugin_is_not_installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

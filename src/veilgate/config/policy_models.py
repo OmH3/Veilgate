@@ -384,6 +384,14 @@ class VeilgatePolicy(BaseModel):
         default=True,
         description="Default allow/deny decision for tools not matching explicit rules.",
     )
+    approve_capabilities: list[Capability] = Field(
+        default_factory=lambda: [Capability.DELETE],
+        description=(
+            "Tools with any of these capabilities need a human approval when no tool rule or saved grant covers them, even with default_tool_allow. "
+            "Default: delete. Add exec to also hold run_/execute_/shell_ tools (core-verbs tags SQL tools such as execute_query as exec, so every "
+            "query would ask). An empty list turns this off."
+        ),
+    )
     unlisted_sink_policy: UnlistedSinkPolicy = Field(
         default=UnlistedSinkPolicy.BLOCK,
         description="Policy for token transmission to tools not listed in allowed_sinks.",

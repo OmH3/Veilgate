@@ -40,6 +40,7 @@ detectors:
     token_type: "PHONE"
     sensitivity: "PII_MEDIUM"
     action: "TOKENIZE"
-    pattern: "^(?:\\+91[\\-\\s]?)?[6789]\\d{9}$"
+    # Ten digits starting 6-9, optional +91 or 0 prefix; one space or hyphen may split the number 5-5 ("98765 43210"), the way it is usually written.
+    pattern: "^(?:(?:\\+91|0)[\\-\\s]?)?[6789]\\d{4}[\\-\\s]?\\d{5}$"
     allowed_sinks: "trusted_read"
     allow_external_egress: false

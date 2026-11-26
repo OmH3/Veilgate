@@ -109,8 +109,17 @@ class AclService:
                     matched_layer=PolicyLayer.USER,
                 )
 
-        # 5. Fallback to default_tool_allow or default deny
+        # 5. Fallback to default_tool_allow or default deny. A destructive tool (approve_capabilities: delete by default, exec opt-in) that no rule or grant
+        # covers is held for a human first, so allowing unlisted tools never lets a delete or an exec run unseen.
         if self.policy.default_tool_allow:
+            risky = sorted(set(catalog_entry.capabilities if catalog_entry else ()) & {c.value for c in self.policy.approve_capabilities})
+            if risky:
+                return AclDecision(
+                    decision="REQUIRE_APPROVAL",
+                    reason=ReasonCode.APPROVAL_REQUIRED,
+                    matched_rule=f"approve_capabilities:{','.join(risky)}",
+                    matched_layer=PolicyLayer.PACK,
+                )
             return AclDecision(
                 decision="ALLOW",
                 reason=ReasonCode.OK,

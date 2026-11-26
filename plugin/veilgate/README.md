@@ -1,7 +1,16 @@
-# Veilgate for Claude Code (release candidate)
+# Veilgate for Claude Code (beta)
 
 This plugin registers one MCP server, `veilgate` (Claude Code shows it as `plugin:veilgate:veilgate`), that starts the Veilgate privacy gateway on the project's
-`policy.yaml`. It ships the gateway itself (`dist/veilgate-<version>-py3-none-any.whl`), so it names no machine-specific path. It is a release candidate: not published.
+`policy.yaml`. It ships the gateway itself (`dist/veilgate-<version>-py3-none-any.whl`), so it names no machine-specific path.
+
+## Install
+
+In a Claude Code session (2.1.275 or later):
+
+    /plugin install veilgate --marketplace OmH3/veilgate-plugin
+
+or from your shell: `claude plugin install veilgate --marketplace OmH3/veilgate-plugin` (2.1.292 or later). Then, in your project, run `/veilgate:setup`.
+Needs [uv](https://docs.astral.sh/uv/) on `PATH`. Update later with `claude plugin update veilgate@veilgate`, then run `/veilgate:setup` again.
 
 ## Read this first: servers can stay outside protection
 
@@ -29,6 +38,10 @@ This plugin registers one MCP server, `veilgate` (Claude Code shows it as `plugi
   connection could lose a request the first had read).
 
 ## Use
+
+**One step:** run `/veilgate:setup` in Claude Code from the project. It prepares the engine if needed (`scripts/setup_project.py check`), shows which servers move behind
+Veilgate and which stay outside, and only after you agree runs `adopt` and `handoff` (`setup_project.py apply`; both back up `.mcp.json` first). Then run `/mcp` and
+reconnect `plugin:veilgate:veilgate`. Run it again after a plugin update or after adding a server; it does only what is still missing. The steps below are what it runs.
 
 1. `veilgate prepare` (as above). It prints the prepared engine's path; use that engine for the next two steps so the project entry and the plugin run the same build.
 2. `<engine> adopt --client claude-code` moves the servers of the project's `.mcp.json` behind the gateway and writes `policy.yaml`.

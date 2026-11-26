@@ -28,7 +28,7 @@ from veilgate.exceptions import ConfigError
 from veilgate.prepare import wheel_digest
 
 PLUGIN_NAME = "veilgate"
-MARKETPLACE_NAME = "veilgate-local"
+MARKETPLACE_NAME = "veilgate"  # the published marketplace (github.com/OmH3/veilgate-plugin); build_marketplace.py keeps "veilgate-local" for development builds
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 TEMPLATE = HERE / PLUGIN_NAME
@@ -119,9 +119,9 @@ def build(out: Path) -> dict[str, object]:
     (plugin_dir / ".mcp.json").write_text(json.dumps(mcp_config(), indent=2) + "\n", encoding="utf-8")
     marketplace = {
         "name": MARKETPLACE_NAME,
-        "description": "Veilgate plugin for Claude Code (release candidate)",
-        "owner": {"name": "Veilgate Authors"},
-        "plugins": [{"name": PLUGIN_NAME, "source": f"./plugins/{PLUGIN_NAME}", "description": "Veilgate gateway for a project's MCP servers"}],
+        "description": "Veilgate: a local-first privacy gateway for Claude Code's MCP servers",
+        "owner": {"name": "Veilgate Authors", "url": "https://github.com/OmH3"},
+        "plugins": [{"name": PLUGIN_NAME, "source": f"./plugins/{PLUGIN_NAME}", "description": "Masks PII and secrets in MCP tool results and blocks them from leaving through outbound tools"}],
     }
     (root / ".claude-plugin").mkdir(parents=True, exist_ok=True)
     (root / ".claude-plugin" / "marketplace.json").write_text(json.dumps(marketplace, indent=2) + "\n", encoding="utf-8")

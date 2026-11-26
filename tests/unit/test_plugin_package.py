@@ -26,6 +26,7 @@ SCRIPTS = PLUGIN / "veilgate" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import _state  # noqa: E402, I001
 import gateway_guard  # noqa: E402, I001
+import setup_project  # noqa: E402, I001
 import status_notice  # noqa: E402, I001
 
 runner = CliRunner()
@@ -278,6 +279,7 @@ def test_the_launcher_is_found_whether_or_not_the_separator_survives_the_process
 
 # ---- the SessionStart notice
 
+@pytest.mark.usefixtures("prepared")
 def test_nothing_is_said_when_no_server_runs_outside_veilgate(project: Path) -> None:
     with_policy(project)
     assert status_notice.message(project) is None
@@ -320,9 +322,156 @@ def test_the_hook_prints_one_json_object_for_the_user_and_for_claude(project: Pa
     assert out["systemMessage"] == out["hookSpecificOutput"]["additionalContext"] and out["hookSpecificOutput"]["hookEventName"] == "SessionStart"
 
 
+@pytest.mark.usefixtures("prepared")
 def test_the_hook_prints_nothing_when_everything_is_behind_the_gateway(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
     with_policy(project)
     assert status_notice.main() == 0 and capsys.readouterr().out == ""
+
+
+def test_an_unprepared_engine_is_called_out_with_the_setup_command(project: Path) -> None:
+    with_policy(project)
+    text = status_notice.message(project)
+    assert text is not None and "cannot start" in text and "has not been prepared" in text and "/veilgate:setup" in text
+
+
+def test_every_unprotected_notice_points_to_the_setup_command(project: Path) -> None:
+    mcp(project, {"a": NOTES})
+    assert "/veilgate:setup" in (status_notice.message(project) or "")
+    with_policy(project)
+    assert "/veilgate:setup" in (status_notice.message(project) or "")
+    mcp(project, {"veilgate": NOTES, "a": NOTES})
+    assert "/veilgate:setup" in (status_notice.message(project) or "")
+
+
+# ---- /veilgate:setup (setup_project.py)
+
+class Steps:
+    """Records the steps setup_project would run, and applies what adopt and handoff do to .mcp.json (the real commands are covered by their own tests)."""
+
+    def __init__(self, project: Path, ok: bool = True, prepare_makes: dict[str, object] | None = None, data: Path | None = None) -> None:
+        self.project, self.ok, self.prepare_makes, self.data = project, ok, prepare_makes, data
+        self.argv: list[list[str]] = []
+
+    def __call__(self, _label: str, argv: list[str], _cwd: Path) -> bool:
+        self.argv.append(argv)
+        if "prepare" in argv and self.prepare_makes is not None and self.data is not None:
+            write_json(self.data / "engine" / "prepared.json", self.prepare_makes)
+        if self.ok and "adopt" in argv and "--dry-run" not in argv:
+            with_policy(self.project)
+            mcp(self.project, {"veilgate": NOTES})
+        if self.ok and "handoff" in argv and "--dry-run" not in argv:
+            mcp(self.project, {})
+        return self.ok
+
+    def commands(self) -> list[str]:
+        return [" ".join(a[1:3]) + (" --dry-run" if "--dry-run" in a[3:] else "") for a in self.argv]
+
+
+@pytest.fixture
+def setup_mod(prepared: dict[str, object], monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    monkeypatch.setattr(setup_project, "PLUGIN_ROOT", prepared["root"])
+    monkeypatch.setattr(setup_project.shutil, "which", lambda name: f"/fake/{name}")
+    return setup_project
+
+
+def test_check_only_reports_the_plan_and_writes_nothing(project: Path, setup_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    (project / "policy.yaml").unlink()
+    mcp(project, {"crm": NOTES, "mail": NOTES})
+    before = (project / ".mcp.json").read_text(encoding="utf-8")
+    steps = Steps(project)
+    monkeypatch.setattr(setup_mod, "run", steps)
+    assert setup_mod.main(["check"]) == 0
+    out = capsys.readouterr().out
+    assert steps.commands() == ["adopt --client --dry-run"] and "crm, mail" in out and "READY" in out
+    assert (project / ".mcp.json").read_text(encoding="utf-8") == before and not (project / "policy.yaml").exists()
+
+
+def test_apply_adopts_then_hands_off_with_the_prepared_engine(project: Path, setup_mod: ModuleType, prepared: dict[str, object], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    (project / "policy.yaml").unlink()
+    mcp(project, {"crm": NOTES})
+    steps = Steps(project)
+    monkeypatch.setattr(setup_mod, "run", steps)
+    assert setup_mod.main(["apply"]) == 0
+    assert steps.commands() == ["adopt --client", "handoff --mcp-json"] and all(a[0] == str(prepared["engine"]) for a in steps.argv)
+    assert "--mcp-json" in steps.argv[0] and str(project / ".mcp.json") in steps.argv[0] and "DONE" in capsys.readouterr().out
+
+
+def test_an_adopted_project_is_only_handed_off(project: Path, setup_mod: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    mcp(project, {"veilgate": NOTES})
+    steps = Steps(project)
+    monkeypatch.setattr(setup_mod, "run", steps)
+    assert setup_mod.main(["check"]) == 0 and steps.commands() == ["handoff --dry-run"]
+    assert setup_mod.main(["apply"]) == 0 and steps.commands()[-1] == "handoff --mcp-json"
+
+
+def test_a_project_already_served_by_the_plugin_needs_nothing(project: Path, setup_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    steps = Steps(project)
+    monkeypatch.setattr(setup_mod, "run", steps)
+    assert setup_mod.main(["check"]) == 0 and steps.argv == [] and "ALREADY SET UP" in capsys.readouterr().out
+
+
+def test_servers_outside_the_project_file_are_named_as_unprotected(project: Path, setup_mod: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    write_json(tmp_path / "profile" / ".claude.json", {"mcpServers": {"hosted": NOTES}})
+    monkeypatch.setattr(setup_mod, "run", Steps(project))
+    setup_mod.main(["check"])
+    assert "WARNING UNPROTECTED" in capsys.readouterr().out
+
+
+def test_a_failed_step_stops_the_setup(project: Path, setup_mod: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    (project / "policy.yaml").unlink()
+    mcp(project, {"crm": NOTES})
+    steps = Steps(project, ok=False)
+    monkeypatch.setattr(setup_mod, "run", steps)
+    assert setup_mod.main(["apply"]) == 1 and steps.commands() == ["adopt --client"]
+
+
+def test_an_unprepared_engine_is_prepared_from_the_bundled_wheel(project: Path, setup_mod: ModuleType, prepared: dict[str, object], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    record = tmp_path / "data" / "engine" / "prepared.json"
+    saved = json.loads(record.read_text(encoding="utf-8"))
+    record.unlink()
+    steps = Steps(project, prepare_makes=saved, data=tmp_path / "data")
+    monkeypatch.setattr(setup_mod, "run", steps)
+    assert setup_mod.main(["check"]) == 0
+    assert steps.argv[0] == ["/fake/uv", "tool", "run", "--from", str(prepared["wheel"]), "veilgate", "prepare"]
+
+
+def test_a_preparation_that_leaves_no_fitting_engine_fails(project: Path, setup_mod: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "data" / "engine" / "prepared.json").unlink()
+    monkeypatch.setattr(setup_mod, "run", Steps(project))
+    assert setup_mod.main(["check"]) == 1 and "no prepared engine fits" in capsys.readouterr().out
+
+
+def test_without_uv_nothing_runs(project: Path, setup_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(setup_mod.shutil, "which", lambda _name: None)
+    steps = Steps(project)
+    monkeypatch.setattr(setup_mod, "run", steps)
+    assert setup_mod.main(["apply"]) == 1 and steps.argv == [] and "uv is not on PATH" in capsys.readouterr().out
+
+
+def test_the_engine_is_found_in_the_profile_when_no_data_directory_is_exported(setup_mod: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    profile_data = tmp_path / "profile" / "plugins" / "data" / "veilgate-veilgate-local"
+    profile_data.parent.mkdir(parents=True)
+    (tmp_path / "data").rename(profile_data)
+    record = json.loads((profile_data / "engine" / "prepared.json").read_text(encoding="utf-8"))
+    record["executable"] = str(profile_data / Path(str(record["executable"])).relative_to(tmp_path / "data"))
+    write_json(profile_data / "engine" / "prepared.json", record)
+    monkeypatch.delenv("CLAUDE_PLUGIN_DATA")
+    engine, why = setup_mod.find_engine()
+    assert engine == record["executable"], why
+    assert "CLAUDE_PLUGIN_DATA" not in os.environ
+
+
+def test_each_step_tells_the_engine_it_is_run_by_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(setup_project.subprocess, "call", lambda _argv, **kw: seen.update(kw) or 0)
+    assert setup_project.run("step", ["engine", "adopt"], tmp_path)
+    assert isinstance(seen["env"], dict) and seen["env"]["VEILGATE_PLUGIN_SETUP"] == "1" and seen["stdin"] == setup_project.subprocess.DEVNULL
+
+
+def test_the_setup_command_runs_check_before_apply_through_the_plugin_root() -> None:
+    text = (PLUGIN / "veilgate" / "commands" / "setup.md").read_text(encoding="utf-8")
+    check = text.index('"${CLAUDE_PLUGIN_ROOT}/scripts/setup_project.py" check')
+    assert check < text.index('"${CLAUDE_PLUGIN_ROOT}/scripts/setup_project.py" apply') and "allowed-tools:" in text and "Ask the user" in text
 
 
 # ---- the builder's helpers
