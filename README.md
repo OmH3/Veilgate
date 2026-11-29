@@ -84,7 +84,12 @@ flowchart TD
 | `src/veilgate/services/` | Modular domain services: `AclService`, `ApprovalService`, `TaintService`, `MinimizerService`, `DietService`, `CatalogService`. |
 | `src/veilgate/security/` | Cryptographic primitives: AES-256-GCM envelope encryption, OS keyring integration, and blind hashing. |
 | `src/veilgate/repositories/` | Async SQLite repositories for sessions, tool catalog entries, approval states, and immutable audit logs. |
-| `src/veilgate/cli.py` | Rich Typer CLI powering `run`, `init`, `adopt`, `keygen`, and `audit`. |
+| `src/veilgate/engines/` | Detection operators (checksums and text matchers) used by PII detectors and validators. |
+| `src/veilgate/integrations/` | Client integrations (Claude Code). |
+| `src/veilgate/adopt.py`, `handoff.py`, `prepare.py`, `launcher.py` | Setup: move client MCP servers into the policy, hand the project to the plugin, build and verify the engine launcher. |
+| `src/veilgate/upstream_secrets.py` | Upstream secrets held in the OS keyring or referenced from environment variables, never stored in the policy as plain text. |
+| `src/veilgate/approval_auth.py`, `gui_prompt.py`, `desktop_approvals.py` | Signed approval decisions, the native popup, and the desktop companion. |
+| `src/veilgate/cli.py` | Typer CLI: `run`, `adopt`, `handoff`, `prepare`, `keygen`, `validate`, `explain`, `bench`, and the groups `policy` (`init`, `promote`, `validate`), `audit` (`verify`, `list`, `tail`, `export`) and `catalog` (`list`, `approve`). |
 | `tests/` | Comprehensive test suite containing unit tests, hypothesis property tests, and the A1–A16 security attack catalog. |
 
 ---
@@ -153,7 +158,7 @@ uv run veilgate keygen
 ### 1. Initialize a New Policy
 Generate a baseline `policy.yaml` pre-configured with recommended security rules and PII detectors:
 ```bash
-uv run veilgate init
+uv run veilgate policy init
 ```
 
 ### 2. Adopt Existing MCP Configurations
@@ -214,6 +219,15 @@ uv run veilgate audit export --output audit_export.jsonl
 
 # Inspect details of a specific tool
 uv run veilgate explain mailer.send_email
+```
+
+### Quarantined tools
+
+Veilgate fingerprints every upstream tool schema. A tool whose schema changes from its pinned fingerprint, or whose description looks like an injection, is quarantined and its calls are denied. After you have reviewed it, approve it to pin the current fingerprint and release it:
+
+```bash
+uv run veilgate catalog list
+uv run veilgate catalog approve invoicedb.get_invoice
 ```
 
 ---
