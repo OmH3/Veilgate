@@ -231,6 +231,32 @@ class FirewallPipeline:
                 )
             raise ToolNotAllowedError(tool_name=ref.qualified)
 
+        # 2. Taint Inspection runs before the approval prompt, so a human is never asked to approve a call that would be blocked anyway
+        taint_plan = await self.taint.inspect(ref, args_dict, session, catalog_entry)
+        if taint_plan.blocked:
+            blocking = taint_plan.blocking_verdict
+            reason = blocking.reason if blocking else ReasonCode.TAINT_EGRESS_FORBIDDEN
+            details: dict[str, Any] = {"step": "taint"}
+            if blocking and blocking.finding.record:
+                details["token_id"] = blocking.finding.token_id
+                details["token_type"] = blocking.finding.record.token_type
+
+            await self.audit.record(
+                kind="SECURITY",
+                session=session,
+                qualified_ref=ref.qualified,
+                reason=reason,
+                details=details,
+            )
+            raise TaintViolationError(
+                safe_message=f"Transmission blocked by taint policy ({reason.value}).",
+                reason=reason,
+                token_id=blocking.finding.token_id if blocking else None,
+                arg_path=blocking.finding.arg_path if blocking else None,
+                tool_name=ref.qualified,
+            )
+
+        # 3. Human approval, when a rule requires it
         if acl_decision.decision == "REQUIRE_APPROVAL":
             approval = await self.approvals.request_approval(
                 ref=ref,
@@ -257,35 +283,10 @@ class FirewallPipeline:
                 details={"status": approval.status, "decided_by": approval.decided_by},
             )
 
-        # 2. Taint Inspection
-        taint_plan = await self.taint.inspect(ref, args_dict, session, catalog_entry)
-        if taint_plan.blocked:
-            blocking = taint_plan.blocking_verdict
-            reason = blocking.reason if blocking else ReasonCode.TAINT_EGRESS_FORBIDDEN
-            details: dict[str, Any] = {"step": "taint"}
-            if blocking and blocking.finding.record:
-                details["token_id"] = blocking.finding.token_id
-                details["token_type"] = blocking.finding.record.token_type
-
-            await self.audit.record(
-                kind="SECURITY",
-                session=session,
-                qualified_ref=ref.qualified,
-                reason=reason,
-                details=details,
-            )
-            raise TaintViolationError(
-                safe_message=f"Transmission blocked by taint policy ({reason.value}).",
-                reason=reason,
-                token_id=blocking.finding.token_id if blocking else None,
-                arg_path=blocking.finding.arg_path if blocking else None,
-                tool_name=ref.qualified,
-            )
-
-        # 3. Rehydrate approved tokens for upstream execution
+        # 4. Rehydrate approved tokens for upstream execution
         forwarding_args = await self.taint.rehydrate(args_dict, taint_plan)
 
-        # 4. Upstream Execution
+        # 5. Upstream Execution
         try:
             raw_result = await self.upstreams.call_upstream_tool(
                 server_id=ref.server,
@@ -301,7 +302,7 @@ class FirewallPipeline:
             raise
         await self._note_upstream_up(ref.server, session)
 
-        # 5. Egress Minimization & Tokenization
+        # 6. Egress Minimization & Tokenization
         raw_payload = raw_result.get("structured_content") or raw_result.get("content") or {}
         minimized = await self.minimizer.minimize(
             raw_payload=raw_payload,
@@ -310,7 +311,7 @@ class FirewallPipeline:
             event_id=call_event_id,
         )
 
-        # 6. Session Integrity Lowering: untrusted tool invocation lowers session integrity to LOW
+        # 7. Session Integrity Lowering: untrusted tool invocation lowers session integrity to LOW
         if catalog_entry and catalog_entry.untrusted_tool:
             if session.integrity != "LOW":
                 session.integrity = "LOW"
@@ -318,7 +319,7 @@ class FirewallPipeline:
                 await self.sessions.update_integrity(session.session_id, "LOW")
                 logger.warning(f"INTEGRITY_LOWERED | Session {session.session_id} integrity -> LOW (called untrusted tool {ref.qualified})")
 
-        # 7. Audit Call & Transformations
+        # 8. Audit Call & Transformations
         latency_ms = (time.perf_counter() - start_time) * 1000.0
         await self.audit.record(
             kind="CALL",

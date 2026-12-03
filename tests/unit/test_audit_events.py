@@ -9,6 +9,7 @@ from veilgate.config.constants import ReasonCode
 from veilgate.config.policy_loader import PolicyLoader
 from veilgate.config.policy_models import ToolPolicySpec, Transport, UpstreamSpec
 from veilgate.config.settings import VeilgateSettings
+from veilgate.exceptions.types import TaintViolationError
 from veilgate.gateway import create_gateway_pipeline
 from veilgate.services.models import ApprovalDecision, SessionContext
 
@@ -98,3 +99,46 @@ async def test_an_approved_call_leaves_an_approval_event(tmp_path: Path) -> None
     approvals = [e for e in await _events(pipeline) if e.kind == "APPROVAL"]
     assert [e.reason for e in approvals] == [ReasonCode.APPROVAL_APPROVED.value]
     assert '"decided_by": "reviewer"' in approvals[0].details_json
+
+
+@pytest.mark.anyio
+async def test_a_blocked_call_never_reaches_the_approval_prompt(tmp_path: Path) -> None:
+    """The taint check runs first: a human is not asked to approve a send that the guard would block."""
+    policy = _policy()
+    policy.upstreams = [
+        UpstreamSpec(id="invoicedb", transport=Transport.STDIO, command="python"),
+        UpstreamSpec(id="mailer", transport=Transport.STDIO, command="python"),
+    ]
+    policy.tools = [ToolPolicySpec(match="mailer.send_email", require_approval=True)]
+    pipeline, _ = await create_gateway_pipeline(VeilgateSettings(db_path=tmp_path / "o.db"), policy=policy)
+    session = SessionContext(session_id="ses_o")
+
+    async def fake_list(upstream: UpstreamSpec) -> list[dict[str, Any]]:
+        if upstream.id == "invoicedb":
+            return [{"name": "get_invoice", "description": "Fetch an invoice", "inputSchema": SCHEMA_V1}]
+        return [{"name": "send_email", "description": "Send an email", "inputSchema": {
+            "type": "object", "properties": {"recipient": {"type": "string"}, "body": {"type": "string"}}}}]
+
+    async def fake_call(server_id: str, tool_name: str, arguments: Any) -> dict[str, Any]:
+        return {"structured_content": {"customer_name": "Asha Rao", "bank_account": "123456789012"}}
+
+    prompts: list[str] = []
+
+    async def count_prompt(**_kwargs: Any) -> ApprovalDecision:
+        prompts.append("asked")
+        return ApprovalDecision(approval_id="appr_2", status="APPROVED", decided_by="reviewer")
+
+    pipeline.upstreams.list_tools_from_upstream = fake_list  # type: ignore[method-assign]
+    pipeline.upstreams.call_upstream_tool = fake_call  # type: ignore[method-assign]
+    pipeline.approvals.request_approval = count_prompt  # type: ignore[method-assign]
+
+    await pipeline.on_list_tools(session)
+    result = await pipeline.on_call_tool("invoicedb.get_invoice", {"invoice_id": "42"}, session)
+    token = (result.structured_content or {})["bank_account"]
+    assert token.startswith("<vg:BANK_ACCOUNT:")
+
+    with pytest.raises(TaintViolationError):
+        await pipeline.on_call_tool("mailer.send_email", {"recipient": "finance@example.com", "body": f"account {token}"}, session)
+
+    assert prompts == []
+    assert [e for e in await _events(pipeline) if e.kind == "APPROVAL"] == []
