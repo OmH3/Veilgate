@@ -19,6 +19,7 @@ from veilgate.exceptions.types import (
     UpstreamError,
 )
 from veilgate.repositories.catalog_repo import CatalogRepository
+from veilgate.repositories.models import CatalogEntryRecord
 from veilgate.repositories.session_repo import SessionRepository
 from veilgate.repositories.stash_repo import StashRepository
 from veilgate.repositories.vault_repo import VaultRepository
@@ -89,6 +90,24 @@ class FirewallPipeline:
             except Exception as e:
                 logger.warning(f"Policy hot-reload skipped: {e}")
 
+    async def _audit_quarantine(self, entry: CatalogEntryRecord, session: SessionContext) -> None:
+        """Record that discovery quarantined a tool: its schema changed after approval, or its description was flagged."""
+        drifted = bool(entry.pinned_fp and entry.pinned_fp != entry.fingerprint)
+        details: dict[str, Any] = {
+            "step": "discovery",
+            "cause": "schema_changed_after_approval" if drifted else "description_flagged",
+        }
+        if drifted and entry.pinned_fp:
+            details["pinned_fingerprint"] = entry.pinned_fp[:12]
+            details["observed_fingerprint"] = entry.fingerprint[:12]
+        await self.audit.record(
+            kind="SECURITY",
+            session=session,
+            qualified_ref=entry.qualified_ref,
+            reason=ReasonCode.TOOL_QUARANTINED,
+            details=details,
+        )
+
     async def on_list_tools(
         self, session: SessionContext
     ) -> list[dict[str, Any]]:
@@ -112,13 +131,16 @@ class FirewallPipeline:
                 continue
             await self._note_upstream_up(upstream.id, session)
             for tool_data in raw_tools:
-                await self.catalog_svc.ingest_tool(
+                before = await self.catalog_repo.get_tool(ToolRef(server=upstream.id, tool=tool_data["name"]).qualified)
+                entry = await self.catalog_svc.ingest_tool(
                     server_id=upstream.id,
                     tool_name=tool_data["name"],
                     description=tool_data.get("description", ""),
                     input_schema=tool_data.get("inputSchema"),
                     output_schema=tool_data.get("outputSchema"),
                 )
+                if entry.status == "quarantined" and not (before and before.status == "quarantined"):
+                    await self._audit_quarantine(entry, session)
 
         # 2. Retrieve catalog and filter via ACL
         all_catalog = await self.catalog_repo.list_tools()
@@ -227,6 +249,13 @@ class FirewallPipeline:
                 if approval.status == "EXPIRED":
                     raise ApprovalTimeoutError(tool_name=ref.qualified, timeout_seconds=self.approvals.timeout_seconds)
                 raise ApprovalDeniedError(tool_name=ref.qualified)
+            await self.audit.record(
+                kind="APPROVAL",
+                session=session,
+                qualified_ref=ref.qualified,
+                reason=ReasonCode.APPROVAL_APPROVED_AND_SAVED if approval.status == "APPROVED_AND_SAVED" else ReasonCode.APPROVAL_APPROVED,
+                details={"status": approval.status, "decided_by": approval.decided_by},
+            )
 
         # 2. Taint Inspection
         taint_plan = await self.taint.inspect(ref, args_dict, session, catalog_entry)
