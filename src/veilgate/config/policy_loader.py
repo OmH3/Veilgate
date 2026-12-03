@@ -10,7 +10,6 @@ from veilgate.config.policy_models import (
     DetectorSpec,
     FieldAction,
     FieldRuleSpec,
-    LearnedGrant,
     SensitiveKeyRuleSpec,
     ServerProfileRuleSpec,
     TokenizeSpec,
@@ -104,26 +103,16 @@ class PolicyLoader:
     def __init__(
         self,
         policy_path: Path | None = None,
-        learned_policy_path: Path | None = None,
         from_mcp_json: Path | None = None,
         packs_dir: Path | None = None,
     ) -> None:
         self.policy_path: Path | None = policy_path
-        self.learned_policy_path: Path | None = learned_policy_path or (
-            policy_path.parent / "policy.learned.yaml" if policy_path else None
-        )
         self.from_mcp_json_path: Path | None = from_mcp_json
         self.packs_dir: Path = packs_dir or PACKS_DIR
         self._cached_policy: VeilgatePolicy | None = None
 
     def load(self, force_reload: bool = False) -> VeilgatePolicy:
-        """Load, compile, and validate the 3-layer policy hierarchy.
-
-        Order of Precedence:
-            Layer 1: User explicit overrides in policy.yaml
-            Layer 2: Interactive grants in policy.learned.yaml
-            Layer 3: Declarative rule packs in packs/*.yaml
-        """
+        """Load, compile, and validate the policy: policy.yaml plus the declarative rule packs in packs/*.yaml."""
         if self._cached_policy is not None and not force_reload:
             return self._cached_policy
 
@@ -145,16 +134,7 @@ class PolicyLoader:
             return policy
 
         user_raw = load_yaml_file(self.policy_path) if self.policy_path else {}
-        learned_raw = load_yaml_file(self.learned_policy_path) if self.learned_policy_path else {}
-
-        # Merge learned grants into user config structure
-        learned_grants_data: list[dict[str, str]] = []
-        if "grants" in learned_raw and isinstance(learned_raw["grants"], list):
-            learned_grants_data = learned_raw["grants"]
-
         merged_data = dict(user_raw)
-        if learned_grants_data:
-            merged_data["learned_grants"] = learned_grants_data
 
         try:
             policy = VeilgatePolicy.model_validate(merged_data)
@@ -270,69 +250,26 @@ class PolicyLoader:
                     except Exception as e:
                         logger.warning(f"Failed to parse arg guard in {pack_file.name}: {e}")
 
-    def append_learned_grant(self, grant: LearnedGrant) -> None:
-        """Append an interactive dev grant to policy.learned.yaml and trigger hot reload."""
+    def allow_always(self, pattern: str) -> None:
+        """Save an "Allow always" choice as an allow rule at the top of policy.yaml's tools, then reload."""
+        if not self.policy_path:
+            raise ConfigError(safe_message="Cannot save an Allow always grant: the policy is not backed by a file.", details={})
         try:
-            learned_raw = load_yaml_file(self.learned_policy_path)
-            grants_list: list[dict[str, str]] = learned_raw.get("grants", [])
-            grants_list.append(grant.model_dump())
-            learned_raw["grants"] = grants_list
-
-            with open(self.learned_policy_path, "w", encoding="utf-8") as f:
-                yaml.safe_dump(learned_raw, f, sort_keys=False)
-
-            # Hot-reload policy into memory
-            self.load(force_reload=True)
-            logger.info(f"SUCCESS | Learned grant {grant.grant_id} appended and policy hot-reloaded")
+            user_raw = load_yaml_file(self.policy_path)
+            tools_list: list[dict[str, Any]] = user_raw.get("tools", [])
+            existing = next((r for r in tools_list if str(r.get("match", "")).lower() == pattern.lower()), None)
+            if existing is not None:
+                existing["allow"] = True
+                existing["require_approval"] = False
+            else:
+                tools_list.insert(0, {"match": pattern, "allow": True, "require_approval": False})
+            user_raw["tools"] = tools_list
+            with open(self.policy_path, "w", encoding="utf-8") as f:
+                yaml.safe_dump(user_raw, f, sort_keys=False)
         except OSError as e:
             raise ConfigError(
-                safe_message=f"Failed to persist learned grant to '{self.learned_policy_path.name}': {e}",
-                details={"file": str(self.learned_policy_path)},
+                safe_message=f"Failed to save the grant to '{self.policy_path.name}': {e}",
+                details={"file": str(self.policy_path)},
             ) from e
-
-    def promote_learned_grants(self) -> int:
-        """Promote all grants in policy.learned.yaml into policy.yaml tool rules."""
-        if not self.policy_path or not self.learned_policy_path or not self.learned_policy_path.exists():
-            return 0
-
-        learned_raw = load_yaml_file(self.learned_policy_path)
-        grants: list[dict[str, str]] = learned_raw.get("grants", [])
-        if not grants:
-            return 0
-
-        user_raw = load_yaml_file(self.policy_path)
-        tools_list: list[dict[str, Any]] = user_raw.get("tools", [])
-
-        promoted_count = 0
-        for grant in grants:
-            pattern = grant.get("pattern", "")
-            if not pattern:
-                continue
-            updated_existing = False
-            for existing_rule in tools_list:
-                if str(existing_rule.get("match", "")).lower() == pattern.lower():
-                    existing_rule["allow"] = True
-                    existing_rule["require_approval"] = False
-                    updated_existing = True
-            if not updated_existing:
-                tools_list.insert(
-                    0,
-                    {
-                        "match": pattern,
-                        "allow": True,
-                        "require_approval": False,
-                    },
-                )
-            promoted_count += 1
-
-        user_raw["tools"] = tools_list
-        with open(self.policy_path, "w", encoding="utf-8") as f:
-            yaml.safe_dump(user_raw, f, sort_keys=False)
-
-        # Clear learned policy file
-        with open(self.learned_policy_path, "w", encoding="utf-8") as f:
-            yaml.safe_dump({"grants": []}, f)
-
         self.load(force_reload=True)
-        logger.info(f"SUCCESS | Promoted {promoted_count} learned grants into {self.policy_path.name}")
-        return promoted_count
+        logger.info(f"SUCCESS | Allow always saved for {pattern} in {self.policy_path.name}")

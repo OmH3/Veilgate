@@ -48,15 +48,12 @@ def test_stdio_transport_purity(tmp_path: Path) -> None:
     db_file = tmp_path / "veilgate_purity.db"
     policy_file = tmp_path / "policy.yaml"
 
-    # Write minimal policy with search diet mode enabled
+    # Write minimal policy
     policy_data = {
         "version": "1",
         "extends": "minimal",
         "default_tool_allow": True,
         "upstreams": [],
-        "diet": {
-            "mode": "search",
-        },
     }
     with open(policy_file, "w", encoding="utf-8") as f:
         yaml.safe_dump(policy_data, f)
@@ -74,8 +71,6 @@ def test_stdio_transport_purity(tmp_path: Path) -> None:
         "run",
         "--config",
         str(policy_file.resolve()),
-        "--transport",
-        "stdio",
     ]
 
     process = subprocess.Popen(
@@ -153,19 +148,18 @@ def test_stdio_transport_purity(tmp_path: Path) -> None:
         assert "result" in list_response
         assert "tools" in list_response["result"]
 
-        # Meta-tools veilgate_search_tools and veilgate_expand should be present
+        # The expand tool is always listed
         tool_names = [t["name"] for t in list_response["result"]["tools"]]
-        assert "veilgate_search_tools" in tool_names
         assert "veilgate_expand" in tool_names
 
-        # 6. Send tools/call request for veilgate_search_tools
+        # 6. Send tools/call request for veilgate_expand
         call_req = {
             "jsonrpc": "2.0",
             "id": 3,
             "method": "tools/call",
             "params": {
-                "name": "veilgate_search_tools",
-                "arguments": {"query": "invoice"},
+                "name": "veilgate_expand",
+                "arguments": {"stash_id": "stash_unknown"},
             },
         }
         process.stdin.write(json.dumps(call_req) + "\n")

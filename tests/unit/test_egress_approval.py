@@ -10,7 +10,6 @@ from veilgate.config.constants import ReasonCode
 from veilgate.config.policy_loader import PolicyLoader
 from veilgate.config.policy_models import (
     Capability,
-    LearnedGrant,
     ToolPolicySpec,
     VeilgatePolicy,
 )
@@ -64,14 +63,9 @@ def test_acl_explicit_deny_blocks_egress_without_approval() -> None:
 def test_acl_learned_grant_allows_previously_approved_egress() -> None:
     """Verify that once a tool is approved-and-saved, subsequent calls are automatically ALLOWed."""
     policy = VeilgatePolicy(
-        tools=[ToolPolicySpec(match="mailer.*", allow=True, require_approval=True)],
-        learned_grants=[
-            LearnedGrant(
-                grant_id="grnt_001",
-                pattern="mailer.send_email",
-                token_type="APPROVED_GRANT",
-                created_at="2026-01-01T00:00:00Z",
-            )
+        tools=[
+            ToolPolicySpec(match="mailer.send_email", allow=True, require_approval=False),  # what "Allow always" writes, first
+            ToolPolicySpec(match="mailer.*", allow=True, require_approval=True),
         ],
     )
     acl = AclService(policy)
@@ -80,7 +74,7 @@ def test_acl_learned_grant_allows_previously_approved_egress() -> None:
 
     decision = acl.decide(mailer_ref, session)
     assert decision.decision == "ALLOW"
-    assert decision.reason == ReasonCode.APPROVAL_APPROVED_AND_SAVED
+    assert decision.reason == ReasonCode.OK
 
 
 @pytest.mark.anyio
@@ -116,7 +110,7 @@ async def test_approval_service_allow_always_persists_grant() -> None:
     repo.get = AsyncMock(side_effect=signed_decision)
 
     loader = MagicMock(spec=PolicyLoader)
-    loader.append_learned_grant = MagicMock()
+    loader.allow_always = MagicMock()
 
     service = ApprovalService(
         approval_repo=repo,
@@ -133,6 +127,4 @@ async def test_approval_service_allow_always_persists_grant() -> None:
     )
 
     assert decision.status == "APPROVED_AND_SAVED"
-    loader.append_learned_grant.assert_called_once()
-    saved_grant = loader.append_learned_grant.call_args[0][0]
-    assert saved_grant.pattern == "mailer.send_email"
+    loader.allow_always.assert_called_once_with("mailer.send_email")

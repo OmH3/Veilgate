@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from veilgate.config.policy_loader import PolicyLoader
-from veilgate.config.policy_models import FieldAction, LearnedGrant
+from veilgate.config.policy_models import FieldAction
 from veilgate.exceptions.types import ConfigError
 
 
@@ -58,28 +58,22 @@ drop:
     assert FieldAction.DROP in actions
 
 
-def test_learned_grant_append_and_hot_reload(tmp_path: Path) -> None:
-    """Verify learned grant persistence to policy.learned.yaml and immediate reload."""
+def test_allow_always_writes_a_rule_into_policy_yaml_and_reloads(tmp_path: Path) -> None:
+    """Verify an Allow always choice is saved as an allow rule in policy.yaml and applies immediately."""
     policy_file = tmp_path / "policy.yaml"
-    policy_file.write_text("version: '1'\n", encoding="utf-8")
-    learned_file = tmp_path / "policy.learned.yaml"
+    policy_file.write_text("version: '1'" + chr(10), encoding="utf-8")
 
-    loader = PolicyLoader(policy_path=policy_file, learned_policy_path=learned_file)
-    initial_policy = loader.load()
-    assert len(initial_policy.learned_grants) == 0
+    loader = PolicyLoader(policy_path=policy_file)
+    assert loader.load().tools == []
 
-    grant = LearnedGrant(
-        grant_id="grnt_01JAB",
-        pattern="invoicedb.compare_*:account",
-        token_type="BANK_ROUTING",
-        created_at="2026-10-19T10:00:00Z",
-    )
-    loader.append_learned_grant(grant)
+    loader.allow_always("invoicedb.compare_*:account")
 
-    reloaded_policy = loader.load()
-    assert len(reloaded_policy.learned_grants) == 1
-    assert reloaded_policy.learned_grants[0].grant_id == "grnt_01JAB"
-    assert reloaded_policy.learned_grants[0].token_type == "BANK_ROUTING"
+    rule = loader.load().tools[0]
+    assert (rule.match, rule.allow, rule.require_approval) == ("invoicedb.compare_*:account", True, False)
+    assert not (tmp_path / "policy.learned.yaml").exists()
+
+    loader.allow_always("invoicedb.compare_*:account")
+    assert len(loader.load().tools) == 1, "saving the same grant twice does not duplicate the rule"
 
 
 def test_malformed_yaml_raises_config_error(tmp_path: Path) -> None:

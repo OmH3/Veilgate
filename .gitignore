@@ -63,3 +63,9 @@ Desktop.ini
 /policy.yaml
 /policy.learned.yaml
 benchmarks/results/
+
+# The plugin ships its built wheel, so un-ignore it despite the dist/ and *.whl rules above
+!plugins/veilgate/dist/
+!plugins/veilgate/dist/*.whl
+# Written by the demo mailer when you run the demo
+plugins/veilgate/demo/sink_received.jsonl

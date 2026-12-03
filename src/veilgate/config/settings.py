@@ -33,10 +33,6 @@ class VeilgateSettings(BaseSettings):
         default=Path("./policy.yaml"),
         description="Primary user-defined declarative policy file.",
     )
-    learned_policy_path: Path = Field(
-        default=Path("./policy.learned.yaml"),
-        description="Secondary file for interactive grants learned during development.",
-    )
     http_port: int = Field(
         default=8765,
         description="Port for streamable HTTP MCP transport.",
@@ -75,7 +71,7 @@ class VeilgateSettings(BaseSettings):
 
     @model_validator(mode="after")
     def _resolve_canonical_paths(self) -> Self:
-        """Canonically anchor db_path and learned_policy_path next to the policy file.
+        """Canonically anchor db_path next to the policy file.
 
         Prevents cwd-dependent state divergence when Veilgate is spawned by IDEs
         or MCP clients running in arbitrary working directories.
@@ -91,11 +87,6 @@ class VeilgateSettings(BaseSettings):
                 self.db_path = Path.home() / ".veilgate" / "veilgate.db"
         else:
             self.db_path = self.db_path.resolve()
-
-        if self.learned_policy_path == Path("./policy.learned.yaml") or self.learned_policy_path is None:
-            self.learned_policy_path = resolved_policy.parent / "policy.learned.yaml"
-        else:
-            self.learned_policy_path = self.learned_policy_path.resolve()
 
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         return self

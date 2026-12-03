@@ -14,7 +14,6 @@ from typing import Any
 
 from veilgate.approval_auth import DecisionSigner, request_deadline
 from veilgate.config.policy_loader import PolicyLoader
-from veilgate.config.policy_models import LearnedGrant
 from veilgate.repositories.approval_repo import ApprovalRepository
 from veilgate.repositories.models import ApprovalRecord
 from veilgate.security.crypto import generate_crockford_token_id
@@ -136,15 +135,8 @@ class ApprovalService:
         return "expired" if late else None
 
     def _save_grant(self, pattern: str) -> None:
-        """Persist an 'allow always' grant to the learned policy."""
-        grant = LearnedGrant(
-            grant_id=f"grnt_{generate_crockford_token_id()}",
-            pattern=pattern,
-            token_type="APPROVED_GRANT",
-            created_at=datetime.now(UTC).isoformat(),
-        )
-        self.policy_loader.append_learned_grant(grant)
-        self.policy_loader.promote_learned_grants()
+        """Persist an 'allow always' grant as an allow rule in policy.yaml."""
+        self.policy_loader.allow_always(pattern)
 
     async def decide_request(
         self,
@@ -289,14 +281,7 @@ class ApprovalService:
 
                     # Persist learned grant if "APPROVED_AND_SAVED" was chosen by another reviewer (the companion)
                     if record.status == "APPROVED_AND_SAVED" and record.decided_by != "developer_gui_modal":
-                        pattern = record.learned_grant or ref.qualified
-                        grant = LearnedGrant(
-                            grant_id=f"grnt_{generate_crockford_token_id()}",
-                            pattern=pattern,
-                            token_type="APPROVED_GRANT",
-                            created_at=datetime.now(UTC).isoformat(),
-                        )
-                        self.policy_loader.append_learned_grant(grant)
+                        self.policy_loader.allow_always(record.learned_grant or ref.qualified)
 
                     return ApprovalDecision(
                         approval_id=approval_id,

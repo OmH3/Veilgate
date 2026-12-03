@@ -6,6 +6,7 @@ Every child process runs with no OS keyring (the approval key goes to the key fi
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -63,8 +64,22 @@ class Project:
         )
 
     def adopt(self) -> subprocess.CompletedProcess[str]:
-        """Adopt the client config. `--no-prime` skips running the launcher, `--no-keyring` keeps the secrets out of the real store."""
-        return self.cli("adopt", "--client", "cursor", "--mcp-json", str(self.client), "--output", str(self.policy), "--no-prime", "--no-keyring")
+        """MVP stand-in for the removed `adopt`: write the client servers into policy.yaml as stdio upstreams, appending to an existing policy."""
+        import yaml
+
+        servers = json.loads(self.client.read_text(encoding="utf-8")).get("mcpServers", {})
+        policy = yaml.safe_load(self.policy.read_text(encoding="utf-8")) if self.policy.exists() else {"version": "1", "extends": "recommended", "upstreams": []}
+        known = {u["id"] for u in policy["upstreams"]}
+        for name, definition in servers.items():
+            upstream_id = re.sub(r"[^a-z0-9_]", "", name.lower())
+            if upstream_id in known:
+                continue
+            spec: dict[str, object] = {"id": upstream_id, "transport": "stdio", "command": definition["command"], "args": definition.get("args", [])}
+            if definition.get("env"):
+                spec["env"] = definition["env"]
+            policy["upstreams"].append(spec)
+        self.policy.write_text(yaml.safe_dump(policy, sort_keys=False), encoding="utf-8")
+        return subprocess.CompletedProcess(args=["adopt"], returncode=0, stdout="", stderr="")
 
     @property
     def sink(self) -> list[dict[str, str]]:

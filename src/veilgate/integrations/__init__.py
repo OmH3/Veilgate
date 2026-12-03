@@ -1,1 +1,0 @@
-"""Veilgate external integrations package."""

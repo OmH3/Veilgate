@@ -12,7 +12,7 @@ import pytest
 
 from veilgate.config.constants import ReasonCode
 from veilgate.config.policy_loader import PolicyLoader
-from veilgate.config.policy_models import CompactionSpec, LearnedGrant, ToolPolicySpec
+from veilgate.config.policy_models import CompactionSpec, ToolPolicySpec
 from veilgate.repositories.db import DatabaseManager
 from veilgate.repositories.session_repo import SessionRepository
 from veilgate.repositories.stash_repo import StashRepository
@@ -24,13 +24,8 @@ from veilgate.utils.text_scan import MAX_SCAN_CHARS, decode_all_layers, detect_s
 
 
 def loaded_policy():
-    # No user policy, learned grants, master key, network, or approval UI.
+    # No user policy, master key, network, or approval UI.
     return PolicyLoader().load()
-
-
-def grant(pattern):
-    return LearnedGrant(grant_id="synthetic", pattern=pattern, token_type="APPROVED_GRANT",
-                        created_at=datetime.now(UTC).isoformat())
 
 
 @pytest.mark.parametrize("deny_first", [True, False])
@@ -40,7 +35,6 @@ def test_any_matching_explicit_deny_beats_allow_and_saved_grant(deny_first, patt
     deny = ToolPolicySpec(match=pattern, allow=False)
     allow = ToolPolicySpec(match="mailer.send_email", allow=True)
     policy.tools = [deny, allow] if deny_first else [allow, deny]
-    policy.learned_grants = [grant("mailer.*")]
     decision = AclService(policy).decide(ToolRef.parse("mailer.send_email"), SessionContext(session_id="test"))
     assert decision.decision == "DENY"
     assert decision.reason == ReasonCode.TOOL_NOT_ALLOWED
@@ -51,7 +45,7 @@ def test_review_rule_and_saved_permission_still_work_without_hard_deny():
     policy.tools = [ToolPolicySpec(match="mailer.send_email", allow=True, require_approval=True)]
     acl = AclService(policy)
     assert acl.decide(ToolRef.parse("mailer.send_email"), SessionContext(session_id="test")).decision == "REQUIRE_APPROVAL"
-    policy.learned_grants = [grant("mailer.send_email")]
+    policy.tools.insert(0, ToolPolicySpec(match="mailer.send_email", allow=True, require_approval=False))  # what "Allow always" now writes
     assert acl.decide(ToolRef.parse("mailer.send_email"), SessionContext(session_id="test")).decision == "ALLOW"
 
 

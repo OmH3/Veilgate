@@ -4,7 +4,6 @@ import base64
 import os
 from pathlib import Path
 
-import keyring
 from cryptography.hazmat.primitives import hashes, hmac
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
@@ -20,7 +19,7 @@ FALLBACK_KEY_FILE: Path = FALLBACK_KEY_DIR / "master.key"
 
 
 def resolve_master_key(configured_key_b64: str | None = None) -> bytes:
-    """Resolve 32-byte master key from config, OS keyring, or persistent fallback file.
+    """Resolve the 32-byte master key from the setting, or from the key file (created on first use).
 
     Args:
         configured_key_b64: Optional base64-encoded key from settings/env.
@@ -40,18 +39,7 @@ def resolve_master_key(configured_key_b64: str | None = None) -> bytes:
         except Exception as e:
             raise VaultCryptoError(f"Failed to decode VEILGATE_MASTER_KEY: {e}") from e
 
-    # Check OS keyring
-    try:
-        stored = keyring.get_password("veilgate", "master_key")
-        if stored:
-            key = base64.b64decode(stored)
-            if len(key) == 32:
-                return key
-    except Exception:
-        # Keyring may not be available on headless/CI systems; proceed to filesystem fallback
-        pass
-
-    # Check filesystem fallback
+    # Read the key file
     try:
         if FALLBACK_KEY_FILE.exists():
             key_b64 = FALLBACK_KEY_FILE.read_text(encoding="utf-8").strip()
@@ -66,13 +54,9 @@ def resolve_master_key(configured_key_b64: str | None = None) -> bytes:
     new_key_b64 = base64.b64encode(new_key).decode("utf-8")
 
     try:
-        keyring.set_password("veilgate", "master_key", new_key_b64)
-    except Exception:
-        pass
-
-    try:
         FALLBACK_KEY_DIR.mkdir(parents=True, exist_ok=True)
         FALLBACK_KEY_FILE.write_text(new_key_b64, encoding="utf-8")
+        FALLBACK_KEY_FILE.chmod(0o600)  # owner-only on POSIX; on Windows the folder under %LOCALAPPDATA% is already private to the user
         logger.info(f"SUCCESS | Generated new master key and saved to {FALLBACK_KEY_FILE}")
     except Exception as e:
         logger.warning(f"Could not persist fallback master key to {FALLBACK_KEY_FILE}: {e}")

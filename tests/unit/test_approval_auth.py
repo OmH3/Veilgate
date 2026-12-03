@@ -377,10 +377,10 @@ async def test_a_decision_that_was_not_recorded_saves_no_permanent_grant(db: Dat
     service = ApprovalService(ApprovalRepository(db, signer=signer), loader, timeout_seconds=3, signer=signer)
     await create(service.approval_repo, "appr_old", expires_in=-1)
     await service.decide_request("appr_old", "2")  # "allow always" on an expired request
-    loader.append_learned_grant.assert_not_called()
+    loader.allow_always.assert_not_called()
     await create(service.approval_repo, "appr_live")
     await service.decide_request("appr_live", "2")
-    loader.append_learned_grant.assert_called_once()
+    loader.allow_always.assert_called_once()
 
 
 # --- the desktop companion -----------------------------------------------------------------------------------------------------------

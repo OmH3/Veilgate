@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "veilgate": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "${CLAUDE_PLUGIN_ROOT}/dist/veilgate-0.2.0-py3-none-any.whl",
+        "veilgate",
+        "run",
+        "--config",
+        "policy.yaml"
+      ]
+    }
+  }
+}

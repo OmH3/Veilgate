@@ -59,16 +59,6 @@ class SensitivityClass(StrEnum):
     UNNECESSARY_BLOAT = "UNNECESSARY_BLOAT"
 
 
-class DietMode(StrEnum):
-    """Context diet tool catalog presentation modes."""
-
-    AUTO = "auto"
-    FULL = "full"
-    PROFILE = "profile"
-    SEARCH = "search"
-    INTENT = "intent"
-
-
 class SinkMacro(StrEnum):
     """High-level capability macros for allowed token destinations."""
 
@@ -245,33 +235,6 @@ class ToolPolicySpec(BaseModel):
     )
 
 
-class DietSpec(BaseModel):
-    """Catalog pruning and token minimization configuration."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    mode: DietMode = Field(
-        default=DietMode.AUTO,
-        description="Catalog diet mode (auto, full, profile, search, intent).",
-    )
-    search_threshold: int = Field(
-        default=20,
-        description="Catalog size triggering meta-tool search mode.",
-    )
-    top_k: int = Field(
-        default=8,
-        description="Number of ranked tools returned by search queries.",
-    )
-    max_description_chars: int = Field(
-        default=300,
-        description="Character threshold for schema description compaction.",
-    )
-    pinned_tools: list[str] = Field(
-        default_factory=list,
-        description="Tool glob patterns always included in catalog regardless of search mode.",
-    )
-
-
 class CompactionSpec(BaseModel):
     """Response payload compaction thresholds."""
 
@@ -362,17 +325,6 @@ class ArgGuardRuleSpec(BaseModel):
     disallow_embedded_tokens: bool = True
 
 
-class LearnedGrant(BaseModel):
-    """Interactive grant persisted from --dev approval decisions."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    grant_id: str = Field(..., description="Unique grant identifier.")
-    pattern: str = Field(..., description="Target tool pattern (e.g. invoicedb.compare_*:account).")
-    token_type: str = Field(..., description="Permitted token type.")
-    created_at: str = Field(..., description="ISO 8601 timestamp of grant creation.")
-
-
 class VeilgatePolicy(BaseModel):
     """Complete 3-layer resolved policy document."""
 
@@ -420,17 +372,9 @@ class VeilgatePolicy(BaseModel):
         default_factory=list,
         description="Explicit per-tool policies and overrides.",
     )
-    diet: DietSpec = Field(
-        default_factory=DietSpec,
-        description="Tool catalog context diet specifications.",
-    )
     compaction: CompactionSpec = Field(
         default_factory=CompactionSpec,
         description="Response payload compaction parameters.",
-    )
-    learned_grants: list[LearnedGrant] = Field(
-        default_factory=list,
-        description="Interactive grants merged from policy.learned.yaml.",
     )
     loaded_detectors: list[DetectorSpec] = Field(
         default_factory=list,

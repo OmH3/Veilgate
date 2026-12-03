@@ -287,23 +287,3 @@ def cli(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_validate_check_upstreams_reports_per_server_and_fails_when_one_fails(tmp_path: Path) -> None:
-    good = tmp_path / "good_server.py"
-    good.write_text(GOOD, encoding="utf-8")
-    policy = tmp_path / "policy.yaml"
-    policy.write_text(
-        "version: '1'\nextends: recommended\nupstreams:\n"
-        f"  - id: good\n    command: {sys.executable}\n    args: ['{good.as_posix()}']\n"
-        "  - id: ghost\n    command: veilgate-no-such-command-xyz\n    args: [x]\n",
-        encoding="utf-8",
-    )
-    result = cli("validate", "--config", str(policy), "--check-upstreams", "--upstream-timeout", "30")
-    assert result.returncode == 1, result.stdout + result.stderr
-    assert "PASS good: 1 tools" in result.stdout
-    assert "FAIL ghost: UPSTREAM_UNAVAILABLE" in result.stdout
-    plain = runner.invoke(app, ["validate", "--config", str(policy)])
-    assert plain.exit_code == 0 and "PASS" not in plain.output, "plain validate stays offline"
-    only_good = tmp_path / "only_good.yaml"
-    only_good.write_text(f"version: '1'\nextends: recommended\nupstreams:\n  - id: good\n    command: {sys.executable}\n    args: ['{good.as_posix()}']\n", encoding="utf-8")
-    ok = cli("validate", "--config", str(only_good), "--check-upstreams", "--upstream-timeout", "30")
-    assert ok.returncode == 0 and "PASS good" in ok.stdout

@@ -26,7 +26,6 @@ from veilgate.services.acl_service import AclService
 from veilgate.services.approval_service import ApprovalService
 from veilgate.services.audit_service import AuditService
 from veilgate.services.catalog_service import CatalogService
-from veilgate.services.diet_service import DietService
 from veilgate.services.minimizer_service import MinimizerService
 from veilgate.services.models import (
     MinimizedResult,
@@ -53,7 +52,6 @@ class FirewallPipeline:
         catalog_service: CatalogService,
         taint_service: TaintService,
         minimizer_service: MinimizerService,
-        diet_service: DietService,
         approval_service: ApprovalService,
         audit_service: AuditService,
         upstream_registry: UpstreamRegistry,
@@ -65,7 +63,6 @@ class FirewallPipeline:
         self.catalog_svc: CatalogService = catalog_service
         self.taint: TaintService = taint_service
         self.minimizer: MinimizerService = minimizer_service
-        self.diet: DietService = diet_service
         self.approvals: ApprovalService = approval_service
         self.audit: AuditService = audit_service
         self.upstreams: UpstreamRegistry = upstream_registry
@@ -75,7 +72,7 @@ class FirewallPipeline:
         self._last_list_audit_state: dict[str, tuple[int, bool]] = {}
 
     def _sync_live_policy(self) -> None:
-        """Hot-reload policy.yaml and policy.learned.yaml when backed by disk files."""
+        """Hot-reload policy.yaml when backed by disk files."""
         loader = getattr(self.approvals, "policy_loader", None)
         if (
             loader
@@ -127,59 +124,41 @@ class FirewallPipeline:
         all_catalog = await self.catalog_repo.list_tools()
         allowed_tools = self.acl.filter_catalog(all_catalog, session)
 
-        # 3. Apply Context Diet selection
-        selected_tools, is_search_active = self.diet.select(allowed_tools, session)
-
-        # 4. Compact schemas
-        compacted: list[dict[str, Any]] = [
-            self.diet.compact_tool_schema(t.raw_json)
-            for t in selected_tools
-        ]
-
-        # 5. Inject meta-tools if search mode active
-        if is_search_active:
-            compacted.append({
-                "name": "veilgate_search_tools",
-                "description": "Search the full upstream tool catalog using keywords or intent.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {"query": {"type": "string", "description": "Search query"}},
-                    "required": ["query"],
+        # 3. Expose the allowed tools with their original schemas, plus the expand tool that returns fields dropped from a result
+        tools_list: list[dict[str, Any]] = [json.loads(t.raw_json) for t in allowed_tools]
+        tools_list.append({
+            "name": "veilgate_expand",
+            "description": "Expand dropped non-sensitive fields from a previous result stash.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "stash_id": {"type": "string", "description": "Stash ID from previous result"},
+                    "paths": {"type": "array", "items": {"type": "string"}, "description": "JSON paths to retrieve"},
                 },
-            })
-            compacted.append({
-                "name": "veilgate_expand",
-                "description": "Expand dropped non-sensitive fields from a previous result stash.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "stash_id": {"type": "string", "description": "Stash ID from previous result"},
-                        "paths": {"type": "array", "items": {"type": "string"}, "description": "JSON paths to retrieve"},
-                    },
-                    "required": ["stash_id"],
-                },
-            })
+                "required": ["stash_id"],
+            },
+        })
 
         # 5b. Make unavailable upstreams visible to the client
         if self.upstreams.unavailable():
-            compacted.append({
+            tools_list.append({
                 "name": "veilgate_status",
                 "description": "List the upstream servers that are unavailable right now and why. Their tools cannot be used until they recover.",
                 "inputSchema": {"type": "object", "properties": {}},
             })
 
         # 6. Audit discovery (deduplicate identical back-to-back LIST state per session)
-        list_state = (len(compacted), is_search_active)
+        list_state = (len(tools_list), False)
         if self._last_list_audit_state.get(session.session_id) != list_state:
             self._last_list_audit_state[session.session_id] = list_state
             await self.audit.record(
                 kind="LIST",
                 session=session,
                 reason=ReasonCode.OK,
-                details={"tools_count": len(compacted), "search_active": is_search_active},
+                details={"tools_count": len(tools_list)},
             )
 
-        return compacted
+        return tools_list
 
     async def on_call_tool(
         self,
@@ -204,8 +183,6 @@ class FirewallPipeline:
             self._known_sessions.add(session.session_id)
 
         # Handle Gateway Meta-Tools
-        if tool_name == "veilgate_search_tools":
-            return await self._handle_meta_search(args_dict, session)
         if tool_name == "veilgate_expand":
             return await self._handle_meta_expand(args_dict, session)
         if tool_name == "veilgate_status":
@@ -378,30 +355,6 @@ class FirewallPipeline:
         return MinimizedResult(
             content=[{"type": "text", "text": "\n".join(lines)}],
             structured_content={"unavailable": [h.model_dump(mode="json") for h in down]},
-            tokens_before=0,
-            tokens_after=10,
-        )
-
-    async def _handle_meta_search(
-        self, args: dict[str, Any], session: SessionContext
-    ) -> MinimizedResult:
-        """Execute veilgate_search_tools meta-tool and promote matches."""
-        query = args.get("query", "")
-        all_catalog = await self.catalog_repo.list_tools()
-        allowed = self.acl.filter_catalog(all_catalog, session)
-        ranked = self.diet.search_tools(query, allowed)
-
-        # Promote ranked tools in session
-        for tool in ranked:
-            session.promoted_tools.add(tool.qualified_ref)
-
-        results = [
-            {"name": t.qualified_ref, "capabilities": t.capabilities, "risk": t.risk_level}
-            for t in ranked
-        ]
-        return MinimizedResult(
-            content=[{"type": "text", "text": f"Found and unlocked {len(results)} matching tools:\n{results}"}],
-            structured_content={"matches": results},
             tokens_before=0,
             tokens_after=10,
         )

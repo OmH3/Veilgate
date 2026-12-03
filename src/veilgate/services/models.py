@@ -57,7 +57,6 @@ class SessionContext(BaseModel):
     transport: Transport = Transport.STDIO
     client_supports_elicitation: bool = False
     client_supports_list_changed: bool = False
-    promoted_tools: set[str] = Field(default_factory=set)
     task_intent: str | None = None
 
 

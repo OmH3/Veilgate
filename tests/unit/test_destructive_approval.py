@@ -6,7 +6,7 @@ Found in a live session: `invoicedb_delete_invoice` ran with no approval under t
 import pytest
 
 from veilgate.config.constants import ReasonCode
-from veilgate.config.policy_models import Capability, LearnedGrant, ToolPolicySpec, VeilgatePolicy
+from veilgate.config.policy_models import Capability, ToolPolicySpec, VeilgatePolicy
 from veilgate.repositories.models import CatalogEntryRecord
 from veilgate.services.acl_service import AclService
 from veilgate.services.models import SessionContext, ToolRef
@@ -49,8 +49,7 @@ def test_a_tool_rule_decides_before_the_capability_check() -> None:
 
 
 def test_allow_always_is_remembered() -> None:
-    grant = LearnedGrant(grant_id="g1", pattern="invoicedb.delete_invoice", token_type="*", created_at="2026-01-01T00:00:00Z")
-    policy = VeilgatePolicy(learned_grants=[grant])
+    policy = VeilgatePolicy(tools=[ToolPolicySpec(match="invoicedb.delete_invoice", allow=True, require_approval=False)])  # what "Allow always" writes
     assert decide(policy, "invoicedb_delete_invoice", Capability.DELETE)[0] == "ALLOW"
 
 

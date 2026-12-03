@@ -119,7 +119,7 @@ def test_the_default_budget_is_ten_seconds_and_can_be_set_from_the_environment(m
     assert VeilgateSettings().upstream_warm_up_seconds == 0.0
 
 
-def test_stdio_mode_warms_up_before_serving_and_http_mode_does_not(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_stdio_mode_warms_up_before_serving(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     order: list[str] = []
 
     class FakeUpstreams:
@@ -143,5 +143,3 @@ def test_stdio_mode_warms_up_before_serving_and_http_mode_does_not(monkeypatch: 
     assert runner.invoke(app, ["run", "--config", str(policy)]).exit_code == 0
     assert order == ["warm_up(10)", "run_async(stdio)"]
     order.clear()
-    assert runner.invoke(app, ["run", "--config", str(policy), "--transport", "http"]).exit_code == 0
-    assert order == ["run_async(streamable-http)"]

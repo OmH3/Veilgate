@@ -70,18 +70,7 @@ class AclService:
                     matched_layer=PolicyLayer.USER,
                 )
 
-        # 2. Check interactive / learned policy grants
-        for grant in self.policy.learned_grants:
-            if fnmatch.fnmatch(qualified.lower(), grant.pattern.lower()):
-                logger.info(f"ACL_ALLOW_LEARNED | tool={qualified} matched learned_grant={grant.pattern}")
-                return AclDecision(
-                    decision="ALLOW",
-                    reason=ReasonCode.APPROVAL_APPROVED_AND_SAVED,
-                    matched_rule=grant.pattern,
-                    matched_layer=PolicyLayer.LEARNED,
-                )
-
-        # 3. Session integrity guard (LOW integrity forces approval for state-modifying tools)
+        # 2. Session integrity guard (LOW integrity forces approval for state-modifying tools)
         if session.integrity == "LOW" and catalog_entry:
             tool_caps = set(catalog_entry.capabilities)
             if tool_caps.intersection(HIGH_RISK_CAPABILITIES):

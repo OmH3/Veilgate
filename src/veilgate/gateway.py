@@ -28,7 +28,6 @@ from veilgate.services.approval_service import ApprovalService
 from veilgate.services.audit_service import AuditService
 from veilgate.services.catalog_service import CatalogService
 from veilgate.services.compaction_service import CompactionService
-from veilgate.services.diet_service import DietService
 from veilgate.services.injection_service import InjectionService
 from veilgate.services.minimizer_service import MinimizerService
 from veilgate.services.taint_service import TaintService
@@ -55,10 +54,7 @@ async def create_gateway_pipeline(
     crypto = VaultCrypto(master_key)
 
     # 3. Policy loader and resolved policy
-    loader = policy_loader or PolicyLoader(
-        policy_path=settings.policy_path,
-        learned_policy_path=settings.learned_policy_path,
-    )
+    loader = policy_loader or PolicyLoader(policy_path=settings.policy_path)
     resolved_policy = policy or loader.load()
     if not resolved_policy.loaded_detectors:
         loader._load_packs(resolved_policy)
@@ -86,7 +82,6 @@ async def create_gateway_pipeline(
         compaction_service=compaction_service,
         injection_service=injection_service,
     )
-    diet_service = DietService(resolved_policy.diet)
     approval_service = ApprovalService(
         approval_repo=approval_repo,
         policy_loader=loader,
@@ -109,7 +104,6 @@ async def create_gateway_pipeline(
         catalog_service=catalog_service,
         taint_service=taint_service,
         minimizer_service=minimizer_service,
-        diet_service=diet_service,
         approval_service=approval_service,
         audit_service=audit_service,
         upstream_registry=upstream_registry,

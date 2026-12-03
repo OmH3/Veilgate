@@ -1,0 +1,8 @@
+{
+  "name": "veilgate",
+  "description": "Veilgate: a privacy firewall between AI agents and their MCP tools",
+  "owner": { "name": "Veilgate Authors" },
+  "plugins": [
+    { "name": "veilgate", "source": "./plugins/veilgate", "description": "A privacy firewall between your AI agent and its MCP tools: masks sensitive data, blocks it from leaving, and keeps a tamper-evident log." }
+  ]
+}
