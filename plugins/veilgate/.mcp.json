@@ -4,7 +4,7 @@
       "command": "uvx",
       "args": [
         "--from",
-        "${CLAUDE_PLUGIN_ROOT}/dist/veilgate-0.2.2-py3-none-any.whl",
+        "${CLAUDE_PLUGIN_ROOT}/dist/veilgate-0.2.3-py3-none-any.whl",
         "veilgate",
         "run",
         "--config",

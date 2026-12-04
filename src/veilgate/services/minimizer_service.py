@@ -21,6 +21,7 @@ from veilgate.config.policy_models import (
     VeilgatePolicy,
 )
 from veilgate.engines.operators import evaluate_operator
+from veilgate.engines.secret_scanner import SecretSpan, find_library_secrets, find_private_keys, find_secrets
 from veilgate.repositories.stash_repo import StashRepository
 from veilgate.security.crypto import generate_crockford_token_id
 from veilgate.services.compaction_service import CompactionService
@@ -43,7 +44,7 @@ DEFAULT_SENSITIVE_KEY_STEMS: list[tuple[list[str], str, SensitivityClass, SinkMa
     (["aadhaar", "aadhar"], "AADHAAR", SensitivityClass.PII_HIGH, SinkMacro.NONE, False),
     (["routing_number", "bank_routing", "routing"], "BANK_ROUTING", SensitivityClass.PII_HIGH, SinkMacro.TRUSTED_READ, False),
     (["account_number", "bank_account", "iban"], "BANK_ACCOUNT", SensitivityClass.PII_HIGH, SinkMacro.TRUSTED_READ, False),
-    (["api_key", "apikey", "secret_key", "password", "auth_token", "access_token"], "API_KEY", SensitivityClass.SECRET, SinkMacro.NONE, False),
+    (["api_key", "apikey", "secret_key", "secret_access_key", "password", "auth_token", "access_token"], "API_KEY", SensitivityClass.SECRET, SinkMacro.NONE, False),
     (["email", "contact_email"], "EMAIL", SensitivityClass.PII_MEDIUM, SinkMacro.TRUSTED_READ, True),
 ]
 
@@ -617,6 +618,47 @@ class MinimizerService:
         parts.append(text[copied_to:])
         return "".join(parts)
 
+    async def _tokenize_spans(
+        self,
+        text: str,
+        spans: list[SecretSpan],
+        current_path: str,
+        ref: ToolRef,
+        session: SessionContext,
+        event_id: str,
+        transforms: list[TransformRecord],
+    ) -> str:
+        """Replace each found span with a token. A span touching an existing token, or an earlier span, is skipped."""
+        if not spans:
+            return text
+        taken = [m.span() for regex in (TOKEN_REGEX, EMAIL_TOKEN_REGEX, URL_TOKEN_REGEX) for m in regex.finditer(text)]
+        chosen: list[SecretSpan] = []
+        for span in spans:
+            if any(span.start < end and start < span.end for start, end in taken):
+                continue
+            taken.append((span.start, span.end))
+            chosen.append(span)
+        parts: list[str] = []
+        copied_to = 0
+        for span in sorted(chosen, key=lambda s: s.start):
+            token_str = await self.tokenizer.tokenize(
+                raw_value=text[span.start : span.end],
+                token_type=span.token_type,
+                origin_ref=ref,
+                origin_path=current_path,
+                session=session,
+                event_id=event_id,
+                allowed_sinks=span.sinks,
+                allow_external_egress=False,
+                format_preserving=False,
+                sensitivity=span.sensitivity,
+            )
+            parts.extend((text[copied_to : span.start], token_str))
+            copied_to = span.end
+            transforms.append(TransformRecord(json_path=current_path, action=FieldAction.TOKENIZE, token_type=span.token_type, reason=span.reason))
+        parts.append(text[copied_to:])
+        return "".join(parts)
+
     async def _redact_inline_free_text(
         self,
         text: str,
@@ -634,14 +676,19 @@ class MinimizerService:
             if is_inj:
                 updated = self.injection.sanitize_description(updated)
 
+        # Key blocks first: the labelled-secret rule below works line by line and would leave the body of a block in clear
+        updated = await self._tokenize_spans(updated, find_private_keys(updated), current_path, ref, session, event_id, transforms)
+
         if " " not in updated and "\n" not in updated and ":" not in updated and "=" not in updated:
-            return updated
+            updated = await self._tokenize_spans(updated, find_secrets(updated), current_path, ref, session, event_id, transforms)
+            return await self._tokenize_spans(updated, find_library_secrets(updated), current_path, ref, session, event_id, transforms)
 
         updated = await self._redact_labelled_secrets(updated, current_path, ref, session, event_id, transforms)
+        updated = await self._tokenize_spans(updated, find_secrets(updated), current_path, ref, session, event_id, transforms)
 
         # Fast rejection gate: free text without >=2 digits, '@', or secret prefixes cannot match inline PII
         if not _INLINE_PII_FAST_GATE.search(updated):
-            return updated
+            return await self._tokenize_spans(updated, find_library_secrets(updated), current_path, ref, session, event_id, transforms)
 
         # 1. Run pre-compiled loaded detectors stripped of full-string ^...$ anchors
         for _full_re, inline_re, detector in self._compiled_detectors:
@@ -706,7 +753,7 @@ class MinimizerService:
                     )
                 )
 
-        return updated
+        return await self._tokenize_spans(updated, find_library_secrets(updated), current_path, ref, session, event_id, transforms)
 
     async def _process_list(
         self,
