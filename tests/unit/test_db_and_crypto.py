@@ -36,7 +36,7 @@ async def test_database_manager_initialization_and_tables(tmp_path: Path) -> Non
         assert "schema_cache" in tables
         assert "audit_events" in tables
         assert "approvals" in tables
-        assert "result_stash" in tables
+        assert "result_stash" not in tables
         assert "telemetry" in tables
 
 

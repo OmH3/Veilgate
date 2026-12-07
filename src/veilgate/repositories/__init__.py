@@ -9,12 +9,10 @@ from veilgate.repositories.models import (
     AuditEventRecord,
     CatalogEntryRecord,
     SessionRecord,
-    StashRecord,
     TokenRecord,
     TokenRecordCreate,
 )
 from veilgate.repositories.session_repo import SessionRepository
-from veilgate.repositories.stash_repo import StashRepository
 from veilgate.repositories.vault_repo import VaultRepository
 
 __all__ = [
@@ -27,8 +25,6 @@ __all__ = [
     "DatabaseManager",
     "SessionRecord",
     "SessionRepository",
-    "StashRecord",
-    "StashRepository",
     "TokenRecord",
     "TokenRecordCreate",
     "VaultRepository",

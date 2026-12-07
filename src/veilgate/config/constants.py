@@ -29,12 +29,10 @@ TABLE_TOOL_CATALOG: str = "tool_catalog"
 TABLE_SCHEMA_CACHE: str = "schema_cache"
 TABLE_AUDIT_EVENTS: str = "audit_events"
 TABLE_APPROVALS: str = "approvals"
-TABLE_RESULT_STASH: str = "result_stash"
 TABLE_TELEMETRY: str = "telemetry"
 
 # Default operational constants
 DEFAULT_TOKEN_TTL_SECONDS: int = 86_400  # 24 hours
-DEFAULT_STASH_TTL_SECONDS: int = 1_800   # 30 minutes
 DEFAULT_UPSTREAM_TIMEOUT_SECONDS: float = 30.0
 DEFAULT_APPROVAL_TIMEOUT_SECONDS: int = 120
 DEFAULT_SEARCH_THRESHOLD: int = 20

@@ -148,18 +148,18 @@ def test_stdio_transport_purity(tmp_path: Path) -> None:
         assert "result" in list_response
         assert "tools" in list_response["result"]
 
-        # The expand tool is always listed
+        # The removed expand tool is never listed
         tool_names = [t["name"] for t in list_response["result"]["tools"]]
-        assert "veilgate_expand" in tool_names
+        assert "veilgate_expand" not in tool_names
 
-        # 6. Send tools/call request for veilgate_expand
+        # 6. Send tools/call request for the veilgate_status meta tool
         call_req = {
             "jsonrpc": "2.0",
             "id": 3,
             "method": "tools/call",
             "params": {
-                "name": "veilgate_expand",
-                "arguments": {"stash_id": "stash_unknown"},
+                "name": "veilgate_status",
+                "arguments": {},
             },
         }
         process.stdin.write(json.dumps(call_req) + "\n")

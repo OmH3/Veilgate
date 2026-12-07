@@ -284,10 +284,10 @@ async def test_official_mcp_server_filesystem_over_npx_stdio(tmp_path: Path) -> 
 
 
 @pytest.mark.anyio
-async def test_real_context7_mcp_stdio_and_http_compaction_and_stash(tmp_path: Path) -> None:
+async def test_real_context7_mcp_stdio_and_http_compaction(tmp_path: Path) -> None:
     """2. Context7 Live Docs MCP (@upstash/context7-mcp via npx stdio & https://mcp.context7.com/mcp HTTP):
     - Verifies tool discovery over both stdio and Streamable HTTP transports
-    - Verifies large Markdown documentation payload compaction (max_string_chars) and veilgate_expand stashing
+    - Verifies large Markdown documentation payload compaction (max_string_chars)
     """
     if not shutil.which("npx"):
         pytest.skip("npx not available on PATH")
@@ -295,7 +295,7 @@ async def test_real_context7_mcp_stdio_and_http_compaction_and_stash(tmp_path: P
     loader = PolicyLoader()
     policy = loader.load()
     policy.default_tool_allow = True
-    # Set compact string threshold to 600 chars so documentation triggers truncation + stashing
+    # Set compact string threshold to 600 chars so documentation triggers truncation
     policy.compaction.max_string_chars = 600
     policy.upstreams = [
         UpstreamSpec(
@@ -345,18 +345,8 @@ async def test_real_context7_mcp_stdio_and_http_compaction_and_stash(tmp_path: P
 
         res = await client.call_tool(resolve_tool, call_args)
         compacted_text = res.content[0].text
-        assert "stash_" in compacted_text
-        assert "veilgate_expand" in compacted_text
-
-        # Extract stash_id and call veilgate_expand to retrieve full documentation payload
-        stash_match = re.search(r"stash_[0-9A-Z]{6}", compacted_text)
-        assert stash_match is not None
-        stash_id = stash_match.group(0)
-
-        expanded = await client.call_tool("veilgate_expand", {"stash_id": stash_id})
-        expanded_text = expanded.content[0].text
-        assert len(expanded_text) > len(compacted_text)
-        assert "fastapi" in expanded_text.lower()
+        assert "truncated" in compacted_text
+        assert "veilgate_expand" not in compacted_text
 
 
 @pytest.mark.anyio

@@ -11,7 +11,6 @@ from veilgate.repositories.catalog_repo import CatalogRepository
 from veilgate.repositories.db import DatabaseManager
 from veilgate.repositories.models import CatalogEntryRecord, TokenRecordCreate
 from veilgate.repositories.session_repo import SessionRepository
-from veilgate.repositories.stash_repo import StashRepository
 from veilgate.repositories.vault_repo import VaultRepository
 from veilgate.security.crypto import VaultCrypto
 
@@ -186,23 +185,3 @@ async def test_approval_repository(initialized_db: DatabaseManager) -> None:
     assert updated is not None
     assert updated.status == "APPROVED"
     assert updated.decided_by == "dev_user"
-
-
-@pytest.mark.anyio
-async def test_stash_repository(initialized_db: DatabaseManager) -> None:
-    """Verify response stash caching and retrieval."""
-    repo = StashRepository(initialized_db)
-
-    await repo.stash_result(
-        stash_id="stash_123",
-        session_id="ses_1",
-        qualified_ref="invoicedb.get_invoice",
-        payload_json='{"dropped_debug_info": "data"}',
-    )
-
-    stashed = await repo.get_stash("stash_123", "ses_1")
-    assert stashed is not None
-    assert "dropped_debug_info" in stashed.payload_json
-
-    # Wrong session returns None
-    assert await repo.get_stash("stash_123", "other_session") is None

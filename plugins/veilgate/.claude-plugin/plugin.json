@@ -1,7 +1,7 @@
 {
   "name": "veilgate",
   "displayName": "Veilgate",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "A privacy firewall between your AI agent and its MCP tools: masks sensitive data, blocks it from leaving, and keeps a tamper-evident log.",
   "author": { "name": "Veilgate Authors" },
   "license": "MIT",

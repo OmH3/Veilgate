@@ -1,4 +1,4 @@
-"""Identifier and token generators for Veilgate sessions, tokens, stashes, and audit events."""
+"""Identifier and token generators for Veilgate sessions, tokens, approvals and audit events."""
 
 from ulid import ULID
 
@@ -18,11 +18,6 @@ def generate_token_id() -> str:
 def generate_session_id() -> str:
     """Generate a unique session identifier."""
     return f"ses_{ULID()}"
-
-
-def generate_stash_id() -> str:
-    """Generate a unique stash payload identifier."""
-    return f"stsh_{ULID()}"
 
 
 def generate_approval_id() -> str:

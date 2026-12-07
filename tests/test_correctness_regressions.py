@@ -2,9 +2,6 @@
 
 import asyncio
 import base64
-import json
-import re
-from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import quote
 
@@ -12,10 +9,7 @@ import pytest
 
 from veilgate.config.constants import ReasonCode
 from veilgate.config.policy_loader import PolicyLoader
-from veilgate.config.policy_models import CompactionSpec, ToolPolicySpec
-from veilgate.repositories.db import DatabaseManager
-from veilgate.repositories.session_repo import SessionRepository
-from veilgate.repositories.stash_repo import StashRepository
+from veilgate.config.policy_models import ToolPolicySpec
 from veilgate.services.acl_service import AclService
 from veilgate.services.minimizer_service import MinimizerService
 from veilgate.services.models import SessionContext, ToolRef
@@ -52,7 +46,7 @@ def test_review_rule_and_saved_permission_still_work_without_hard_deny():
 @pytest.mark.parametrize("number", ["10", "49", "99", "2026", "123456", "12.50"])
 def test_short_numeric_prose_is_not_a_phone(number):
     policy = loaded_policy()
-    minimizer = MinimizerService(MagicMock(), MagicMock(), policy)
+    minimizer = MinimizerService(MagicMock(), policy)
     phone_patterns = [inline for _, inline, detector in minimizer._compiled_detectors if detector.token_type == "PHONE"]
     assert phone_patterns
     assert not any(pattern.search(f"Public sample-{number} end") for pattern in phone_patterns)
@@ -60,7 +54,7 @@ def test_short_numeric_prose_is_not_a_phone(number):
 
 @pytest.mark.parametrize("phone", ["+12025550123", "+919876543210", "202-555-0123", "(202) 555-0123"])
 def test_supported_phone_shapes_remain_detectable_in_prose(phone):
-    minimizer = MinimizerService(MagicMock(), MagicMock(), loaded_policy())
+    minimizer = MinimizerService(MagicMock(), loaded_policy())
     assert any(inline.search(f"Contact {phone} today") for _, inline, d in minimizer._compiled_detectors if d.token_type == "PHONE")
 
 
@@ -107,42 +101,11 @@ def test_decode_budget_exhaustion_is_not_silent_acceptance():
         decode_all_layers(nested.decode())
 
 
-@pytest.mark.parametrize("payload", [
-    {"description": "public descriptive words " * 100},
-    {"rows": [{"label": "public"}] * 5},
-    {"text": json.dumps({"rows": [{"label": "embedded"}] * 5})},
-], ids=["long-string", "ordinary-rows-array", "embedded-json-rows"])
-def test_stash_hints_resolve_after_dedup_and_restart(tmp_path, payload):
-    async def check():
-        db = DatabaseManager(tmp_path / "stash.db")
-        await db.initialize()
-        session = SessionContext(session_id="synthetic_session")
-        await SessionRepository(db).create_or_touch(session.session_id, "stdio")
-        policy = loaded_policy()
-        policy.compaction = CompactionSpec(max_string_chars=100, max_array_items=2)
-        repo = StashRepository(db)
-        service = MinimizerService(MagicMock(), repo, policy)
-        ref = ToolRef.parse("source.read")
-        results = [await service.minimize(payload, ref, session, f"event-{i}") for i in range(3)]
-        assert all(r.stash_id is not None for r in results), "Fixture must trigger compaction"
-        assert len({r.stash_id for r in results}) == 1
-        # A new repository has empty caches, so this checks persisted IDs.
-        restarted = StashRepository(db)
-        for result in results:
-            hints = set(re.findall(r"stash_[A-Z0-9]{6}", result.content[0]["text"]))
-            assert hints == {result.stash_id}
-            record = await restarted.get_stash(result.stash_id, session.session_id)
-            assert record is not None
-            assert record.payload_json
-            assert await restarted.get_stash(result.stash_id, "different-session") is None
-    asyncio.run(check())
-
-
 def test_ordinary_rows_array_does_not_skip_sensitive_fields():
     async def check():
         tokenizer = MagicMock()
         tokenizer.tokenize = AsyncMock(return_value="<vg:SSN:ABC123>")
-        service = MinimizerService(tokenizer, MagicMock(), loaded_policy())
+        service = MinimizerService(tokenizer, loaded_policy())
         result = await service.minimize(
             {"rows": [{"ssn": "000-12-3456"}]}, ToolRef.parse("source.read"),
             SessionContext(session_id="synthetic"), "event",
@@ -153,17 +116,3 @@ def test_ordinary_rows_array_does_not_skip_sensitive_fields():
     asyncio.run(check())
 
 
-def test_expired_stash_is_not_reused_or_served_from_cache(tmp_path):
-    async def check():
-        db = DatabaseManager(tmp_path / "expiry.db")
-        await db.initialize()
-        await SessionRepository(db).create_or_touch("session", "stdio")
-        repo = StashRepository(db)
-        expired = await repo.stash_result("stash_OLD123", "session", "source.read", '{"public":true}', ttl_seconds=-1)
-        assert await repo.get_stash(expired.stash_id, "session") is None
-        fresh = await repo.stash_result("stash_NEW123", "session", "source.read", '{"public":true}', ttl_seconds=60)
-        assert fresh.stash_id == "stash_NEW123"
-        assert await StashRepository(db).get_stash(fresh.stash_id, "session") is not None
-        await repo.purge_expired()
-        assert await repo.get_stash(expired.stash_id, "session") is None
-    asyncio.run(check())

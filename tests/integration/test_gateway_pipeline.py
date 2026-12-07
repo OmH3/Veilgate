@@ -2,7 +2,7 @@
 
 Tests:
 1. Flow A: Tool discovery (tools/list), ACL pruning, schema compaction, and audit logging.
-2. Flow B: Authorized tool invocation, egress PII tokenization, bloat stripping, and stash caching.
+2. Flow B: Authorized tool invocation, egress PII tokenization, and bloat stripping.
 3. Flow C: Exfiltration attempt blocked (confused deputy defense) without upstream execution.
 4. Flow D: Authorized sink rehydration into downstream tool calls.
 """

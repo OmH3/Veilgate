@@ -111,14 +111,3 @@ class ApprovalRecord(BaseModel):
     decided_by: str | None = None
     decision_sig: str | None = None
 
-
-class StashRecord(BaseModel):
-    """Dropped non-sensitive response payload stash record."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    stash_id: str
-    session_id: str
-    qualified_ref: str
-    payload_json: str
-    expires_at: str

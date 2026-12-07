@@ -20,7 +20,6 @@ from veilgate.repositories.audit_repo import AuditRepository
 from veilgate.repositories.catalog_repo import CatalogRepository
 from veilgate.repositories.db import DatabaseManager
 from veilgate.repositories.session_repo import SessionRepository
-from veilgate.repositories.stash_repo import StashRepository
 from veilgate.repositories.vault_repo import VaultRepository
 from veilgate.security.crypto import VaultCrypto, resolve_master_key
 from veilgate.services.acl_service import AclService
@@ -66,7 +65,6 @@ async def create_gateway_pipeline(
     audit_repo = AuditRepository(db_manager)
     approval_signer = DecisionSigner.load()
     approval_repo = ApprovalRepository(db_manager, signer=approval_signer)
-    stash_repo = StashRepository(db_manager)
 
     # 5. Services
     injection_service = InjectionService()
@@ -77,7 +75,6 @@ async def create_gateway_pipeline(
     tokenizer_service = TokenizerService(vault_repo)
     minimizer_service = MinimizerService(
         tokenizer_service,
-        stash_repo,
         resolved_policy,
         compaction_service=compaction_service,
         injection_service=injection_service,
@@ -99,7 +96,6 @@ async def create_gateway_pipeline(
     pipeline = FirewallPipeline(
         session_repo=session_repo,
         catalog_repo=catalog_repo,
-        stash_repo=stash_repo,
         acl_service=acl_service,
         catalog_service=catalog_service,
         taint_service=taint_service,

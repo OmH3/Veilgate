@@ -246,7 +246,7 @@ class CompactionSpec(BaseModel):
     )
     max_array_items: int = Field(
         default=50,
-        description="Maximum array items included before truncation with stash reference.",
+        description="Maximum array items included before truncation.",
     )
     max_string_chars: int = Field(
         default=2_000,
@@ -255,10 +255,6 @@ class CompactionSpec(BaseModel):
     drop_bloat: bool = Field(
         default=True,
         description="Automatically drop standard HTTP bloat keys defined in bloat-http pack.",
-    )
-    stash_dropped_fields: bool = Field(
-        default=True,
-        description="Stash dropped non-sensitive fields in result_stash for optional veilgate_expand.",
     )
 
 

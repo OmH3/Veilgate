@@ -64,10 +64,6 @@ class VeilgateSettings(BaseSettings):
         default=86_400,
         description="Token time-to-live in seconds (default 24h).",
     )
-    stash_ttl_seconds: int = Field(
-        default=1_800,
-        description="Dropped non-sensitive payload stash TTL in seconds (default 30m).",
-    )
 
     @model_validator(mode="after")
     def _resolve_canonical_paths(self) -> Self:

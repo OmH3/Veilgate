@@ -171,7 +171,6 @@ class MinimizedResult(BaseModel):
     structured_content: dict[str, Any] | list[Any] | None = None
     is_error: bool = False
     transforms: list[TransformRecord] = Field(default_factory=list)
-    stash_id: str | None = None
     tokens_before: int = 0
     tokens_after: int = 0
     integrity_lowered: bool = False

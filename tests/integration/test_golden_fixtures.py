@@ -3,7 +3,7 @@
 Tests verify:
 1. False-block resilience: harmless tools (time) pass with zero redaction.
 2. Sensitive protection: sensitive bank account, deal margin, salary band, and SSN are tokenized.
-3. Bloat minimization: etags, internal row IDs, and navigation links are dropped into stash.
+3. Bloat minimization: etags, internal row IDs, and navigation links are dropped.
 """
 
 import json
@@ -102,7 +102,7 @@ async def test_golden_invoicedb_protection_and_bloat_stripping(
     tmp_path: Path,
     golden_policy: VeilgatePolicy,
 ) -> None:
-    """Verify that invoicedb sensitive metrics are tokenized and bloat is dropped into stash."""
+    """Verify that invoicedb sensitive metrics are tokenized and bloat is dropped."""
     inv_fixture = json.loads((GOLDEN_DIR / "invoicedb_server.json").read_text(encoding="utf-8"))
     settings = VeilgateSettings(db_path=tmp_path / "golden_inv.db")
     pipeline, _ = await create_gateway_pipeline(settings, policy=golden_policy)
@@ -147,11 +147,3 @@ async def test_golden_invoicedb_protection_and_bloat_stripping(
     # Bloat keys must be dropped
     assert "internal_row_id" not in min_data
     assert "_links" not in min_data
-
-    # Stash assertion
-    assert minimized.stash_id is not None
-    stashed = await pipeline.stash_repo.get_stash(minimized.stash_id, session.session_id)
-    assert stashed is not None
-    stashed_fields = json.loads(stashed.payload_json)
-    assert "$.internal_row_id" in stashed_fields
-    assert "$._links" in stashed_fields

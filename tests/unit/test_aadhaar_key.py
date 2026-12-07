@@ -16,7 +16,7 @@ from veilgate.services.models import SessionContext, ToolRef
 def minimize(payload: dict[str, object]) -> tuple[dict[str, object], AsyncMock]:
     tokenizer = MagicMock()
     tokenizer.tokenize = AsyncMock(return_value="<vg:AADHAAR:ABC123>")
-    service = MinimizerService(tokenizer, MagicMock(), PolicyLoader().load())
+    service = MinimizerService(tokenizer, PolicyLoader().load())
     result = asyncio.run(service.minimize(payload, ToolRef.parse("crm.get_customer"), SessionContext(session_id="s"), "event"))
     assert isinstance(result.structured_content, dict)
     return result.structured_content, tokenizer.tokenize

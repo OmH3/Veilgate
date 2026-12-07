@@ -53,6 +53,9 @@ _PRIVATE_KEY_BLOCK = re.compile(
 _JWT = re.compile(r"(?<![\w-])eyJ[A-Za-z0-9_=-]+\.[A-Za-z0-9_=-]+(?:\.[A-Za-z0-9_.+/=-]*[A-Za-z0-9_+/=-])?")
 _SEPARATED_DIGITS = re.compile(r"(?<![\w-])\d(?:[ -]?\d){12,18}(?![\w-])")
 _CARD_NUMBER = re.compile(r"(?:4\d{12}(?:\d{3})?|5[1-5]\d{14}|3[47]\d{13}|3(?:0[0-5]|[68]\d)\d{11}|6(?:011|5\d{2})\d{12})")
+_AWS_SECRET_BY_LABEL = re.compile(
+    r"""aws_?secret_?(?:access_?)?key["']?[ \t]*[:=][ \t]*["']?([A-Za-z0-9/+]{30,})""", re.IGNORECASE
+)
 _TOKEN_TAIL = re.compile(r"[A-Za-z0-9_-]*")
 _ACCOUNT_BY_CONTEXT = re.compile(
     r"(?<![A-Za-z])(?:account|acct|a/c)(?:[ \t_]*(?:number|num|no\.?|#))?[ \t]*[:=#]?[ \t]*(\d{8,18})(?![\w-])", re.IGNORECASE
@@ -82,12 +85,14 @@ def find_private_keys(text: str) -> list[SecretSpan]:
 
 
 def find_secrets(text: str) -> list[SecretSpan]:
-    """JWTs, spaced card numbers and context-named financial numbers: our own rules, run before the value detectors."""
+    """JWTs, labelled AWS secret keys, spaced card numbers and context-named financial numbers: our own rules, run before the value detectors."""
     spans: list[SecretSpan] = []
     if "eyJ" in text:
         for m in _JWT.finditer(text):
             if JwtTokenDetector.is_formally_valid(".".join(m.group(0).split(".")[:2])):
                 spans.append(_secret(m.start(), m.end(), "JWT", "jwt"))
+
+    spans.extend(_secret(m.start(1), m.end(1), "API_KEY", "aws_secret_by_label") for m in _AWS_SECRET_BY_LABEL.finditer(text))
 
     for pattern, token_type in ((_ROUTING_BY_CONTEXT, "BANK_ROUTING"), (_ACCOUNT_BY_CONTEXT, "BANK_ACCOUNT")):
         for m in pattern.finditer(text):

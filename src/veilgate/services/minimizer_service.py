@@ -21,9 +21,12 @@ from veilgate.config.policy_models import (
     VeilgatePolicy,
 )
 from veilgate.engines.operators import evaluate_operator
-from veilgate.engines.secret_scanner import SecretSpan, find_library_secrets, find_private_keys, find_secrets
-from veilgate.repositories.stash_repo import StashRepository
-from veilgate.security.crypto import generate_crockford_token_id
+from veilgate.engines.secret_scanner import (
+    SecretSpan,
+    find_library_secrets,
+    find_private_keys,
+    find_secrets,
+)
 from veilgate.services.compaction_service import CompactionService
 from veilgate.services.injection_service import InjectionService
 from veilgate.services.models import (
@@ -112,13 +115,11 @@ class MinimizerService:
     def __init__(
         self,
         tokenizer: TokenizerService,
-        stash_repo: StashRepository,
         policy: VeilgatePolicy,
         compaction_service: CompactionService | None = None,
         injection_service: InjectionService | None = None,
     ) -> None:
         self.tokenizer: TokenizerService = tokenizer
-        self.stash_repo: StashRepository = stash_repo
         self.policy: VeilgatePolicy = policy
         self.compactor: CompactionService = compaction_service or CompactionService(policy.compaction)
         self.injection: InjectionService = injection_service or InjectionService()
@@ -144,8 +145,6 @@ class MinimizerService:
         # Deep clone to avoid mutating upstream references
         processed = copy.deepcopy(raw_payload)
         transforms: list[TransformRecord] = []
-        dropped_stash: dict[str, Any] = {}
-        pre_stash_id = f"stash_{generate_crockford_token_id()}"
 
         if isinstance(processed, dict):
             await self._process_dict(
@@ -155,8 +154,6 @@ class MinimizerService:
                 session=session,
                 event_id=event_id,
                 transforms=transforms,
-                stash=dropped_stash,
-                stash_id_hint=pre_stash_id,
             )
         elif isinstance(processed, list):
             await self._process_list(
@@ -166,27 +163,9 @@ class MinimizerService:
                 session=session,
                 event_id=event_id,
                 transforms=transforms,
-                stash=dropped_stash,
-                stash_id_hint=pre_stash_id,
             )
             if len(processed) > self.policy.compaction.max_array_items:
-                dropped_stash["$"] = list(processed)
-                processed, _ = self.compactor.compact_array_payload(processed, stash_id=pre_stash_id)
-
-        # Stash dropped fields if any were collected
-        stash_id: str | None = None
-        if dropped_stash and self.policy.compaction.stash_dropped_fields:
-            stash_rec = await self.stash_repo.stash_result(
-                stash_id=pre_stash_id,
-                session_id=session.session_id,
-                qualified_ref=ref.qualified,
-                payload_json=json.dumps(dropped_stash),
-            )
-            stash_id = stash_rec.stash_id
-            if stash_id != pre_stash_id:
-                # Deduplication may return an older persisted record. Rewrite
-                # generated references, not the user's arbitrary field values.
-                self._replace_stash_hints(processed, pre_stash_id, stash_id)
+                processed, _ = self.compactor.compact_array_payload(processed)
 
         # Render content block (unwrap MCP TextContent list, or use Markdown table when homogeneous dict list meets table_threshold)
         is_mcp_text_content_list = (
@@ -217,48 +196,10 @@ class MinimizerService:
             structured_content=None if is_mcp_text_content_list else (processed if isinstance(processed, (dict, list)) else None),
             is_error=False,
             transforms=transforms,
-            stash_id=stash_id,
             tokens_before=tokens_before,
             tokens_after=tokens_after,
             integrity_lowered=False,
         )
-
-    @staticmethod
-    def _replace_stash_hints(node: Any, old_id: str, canonical_id: str) -> None:
-        """Ensure every generated expansion hint names the persisted record."""
-        old_call = f"Call veilgate_expand(stash_id='{old_id}')"
-        new_call = f"Call veilgate_expand(stash_id='{canonical_id}')"
-
-        def rewrite_text(value: str) -> str:
-            if old_call not in value:
-                return value
-            # Tool text can itself contain a JSON document with array notes.
-            # Update its structured stash_id as well as its human-readable hint.
-            try:
-                embedded = json.loads(value)
-            except (ValueError, TypeError):
-                return value.replace(old_call, new_call)
-            if isinstance(embedded, (dict, list)):
-                MinimizerService._replace_stash_hints(embedded, old_id, canonical_id)
-                return json.dumps(embedded)
-            return value.replace(old_call, new_call)
-
-        if isinstance(node, dict):
-            # compact_array_payload creates this specific note structure.
-            if (node.get("stash_id") == old_id and "_note" in node
-                    and isinstance(node.get("hint"), str) and old_call in node["hint"]):
-                node["stash_id"] = canonical_id
-            for key, value in node.items():
-                if isinstance(value, str):
-                    node[key] = rewrite_text(value)
-                else:
-                    MinimizerService._replace_stash_hints(value, old_id, canonical_id)
-        elif isinstance(node, list):
-            for index, value in enumerate(node):
-                if isinstance(value, str):
-                    node[index] = rewrite_text(value)
-                else:
-                    MinimizerService._replace_stash_hints(value, old_id, canonical_id)
 
     async def _process_dict(
         self,
@@ -268,8 +209,6 @@ class MinimizerService:
         session: SessionContext,
         event_id: str,
         transforms: list[TransformRecord],
-        stash: dict[str, Any],
-        stash_id_hint: str = "",
     ) -> None:
         """Process dictionary keys and values recursively."""
         # Tabular SQL result set normalization (e.g. DuckDB/MotherDuck {"columns": [...], "rows": [[...]]})
@@ -294,8 +233,6 @@ class MinimizerService:
                         session,
                         event_id,
                         transforms,
-                        stash,
-                        stash_id_hint,
                     )
                     if kept_cols is None:
                         kept_cols = [c for c in cols if c in row_dict]
@@ -327,7 +264,7 @@ class MinimizerService:
             if key_lower in [k.lower() for k in self.policy.drop] or (
                 self.policy.compaction.drop_bloat and (key_lower in bloat_keys or key_lower.startswith("x-"))
             ):
-                stash[current_path] = node.pop(key)
+                node.pop(key)
                 transforms.append(TransformRecord(json_path=current_path, action=FieldAction.DROP, reason="bloat_drop"))
                 continue
 
@@ -356,7 +293,7 @@ class MinimizerService:
 
             if matched_rule:
                 if matched_rule.action == FieldAction.DROP:
-                    stash[current_path] = node.pop(key)
+                    node.pop(key)
                     transforms.append(TransformRecord(json_path=current_path, action=FieldAction.DROP, reason="policy_rule_drop"))
                     continue
                 elif matched_rule.action == FieldAction.TOKENIZE and isinstance(val, (str, int, float)) and not isinstance(val, bool):
@@ -480,8 +417,6 @@ class MinimizerService:
                                 session,
                                 event_id,
                                 transforms,
-                                stash,
-                                stash_id_hint,
                             )
                             node[key] = json.dumps(embedded_json)
                             continue
@@ -493,8 +428,6 @@ class MinimizerService:
                                 session,
                                 event_id,
                                 transforms,
-                                stash,
-                                stash_id_hint,
                             )
                             node[key] = json.dumps(embedded_json)
                             continue
@@ -511,19 +444,17 @@ class MinimizerService:
                     transforms=transforms,
                 )
                 if len(redacted_val) > self.policy.compaction.max_string_chars:
-                    stash[current_path] = redacted_val
-                    redacted_val, _ = self.compactor.compact_string(redacted_val, stash_id=stash_id_hint)
+                    redacted_val, _ = self.compactor.compact_string(redacted_val)
                 node[key] = redacted_val
                 continue
 
             # Recursive descent
             if isinstance(val, dict):
-                await self._process_dict(val, current_path, ref, session, event_id, transforms, stash, stash_id_hint)
+                await self._process_dict(val, current_path, ref, session, event_id, transforms)
             elif isinstance(val, list):
-                await self._process_list(val, current_path, ref, session, event_id, transforms, stash, stash_id_hint)
+                await self._process_list(val, current_path, ref, session, event_id, transforms)
                 if len(val) > self.policy.compaction.max_array_items:
-                    stash[current_path] = list(val)
-                    node[key], _ = self.compactor.compact_array_payload(val, stash_id=stash_id_hint)
+                    node[key], _ = self.compactor.compact_array_payload(val)
 
     async def _redact_labelled_secrets(
         self,
@@ -763,16 +694,14 @@ class MinimizerService:
         session: SessionContext,
         event_id: str,
         transforms: list[TransformRecord],
-        stash: dict[str, Any],
-        stash_id_hint: str = "",
     ) -> None:
         """Process list items recursively."""
         for idx, item in enumerate(node):
             item_path = f"{path}[{idx}]"
             if isinstance(item, dict):
-                await self._process_dict(item, item_path, ref, session, event_id, transforms, stash, stash_id_hint)
+                await self._process_dict(item, item_path, ref, session, event_id, transforms)
             elif isinstance(item, list):
-                await self._process_list(item, item_path, ref, session, event_id, transforms, stash, stash_id_hint)
+                await self._process_list(item, item_path, ref, session, event_id, transforms)
             elif isinstance(item, str) and item.strip() and not _is_exactly_one_token(item):
                 stripped = item.strip()
                 matched = False

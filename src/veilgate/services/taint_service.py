@@ -6,8 +6,11 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from veilgate.config.constants import (
+from veilgate.config.constants import (  # noqa: I001
+    EMAIL_TOKEN_REGEX,
     SYNTHETIC_INT_BASE,
+    TOKEN_REGEX,
+    URL_TOKEN_REGEX,
     ReasonCode,
 )
 from veilgate.config.policy_models import (
@@ -20,6 +23,7 @@ from veilgate.config.policy_models import (
     VeilgatePolicy,
 )
 from veilgate.engines.operators import evaluate_operator
+from veilgate.engines.secret_scanner import find_library_secrets, find_private_keys, find_secrets
 from veilgate.repositories.models import CatalogEntryRecord, TokenRecord
 from veilgate.repositories.vault_repo import VaultRepository
 from veilgate.services.models import (
@@ -174,6 +178,20 @@ class TaintService:
                         is_standalone_scalar=(candidate == text.strip()),
                     )
                 )
+        # The same scanner that masks results: what Veilgate would hide on the way in must not leave on the way out
+        token_spans = [m.span() for regex in (TOKEN_REGEX, EMAIL_TOKEN_REGEX, URL_TOKEN_REGEX) for m in regex.finditer(text)]
+        for span in (*find_private_keys(text), *find_secrets(text), *find_library_secrets(text)):
+            if any(span.start < end and start < span.end for start, end in token_spans):
+                continue
+            results.append(
+                TokenFinding(
+                    rendered="[REDACTED_RAW_PII]",
+                    token_id=f"RAW_{span.token_type}",
+                    token_type=span.token_type,
+                    arg_path=arg_path,
+                    is_standalone_scalar=(text[span.start : span.end] == text.strip()),
+                )
+            )
         return results
 
     async def inspect(

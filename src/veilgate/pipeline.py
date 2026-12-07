@@ -21,7 +21,6 @@ from veilgate.exceptions.types import (
 from veilgate.repositories.catalog_repo import CatalogRepository
 from veilgate.repositories.models import CatalogEntryRecord
 from veilgate.repositories.session_repo import SessionRepository
-from veilgate.repositories.stash_repo import StashRepository
 from veilgate.repositories.vault_repo import VaultRepository
 from veilgate.services.acl_service import AclService
 from veilgate.services.approval_service import ApprovalService
@@ -48,7 +47,6 @@ class FirewallPipeline:
         self,
         session_repo: SessionRepository,
         catalog_repo: CatalogRepository,
-        stash_repo: StashRepository,
         acl_service: AclService,
         catalog_service: CatalogService,
         taint_service: TaintService,
@@ -59,7 +57,6 @@ class FirewallPipeline:
     ) -> None:
         self.sessions: SessionRepository = session_repo
         self.catalog_repo: CatalogRepository = catalog_repo
-        self.stash_repo: StashRepository = stash_repo
         self.acl: AclService = acl_service
         self.catalog_svc: CatalogService = catalog_service
         self.taint: TaintService = taint_service
@@ -146,20 +143,8 @@ class FirewallPipeline:
         all_catalog = await self.catalog_repo.list_tools()
         allowed_tools = self.acl.filter_catalog(all_catalog, session)
 
-        # 3. Expose the allowed tools with their original schemas, plus the expand tool that returns fields dropped from a result
+        # 3. Expose the allowed tools with their original schemas
         tools_list: list[dict[str, Any]] = [json.loads(t.raw_json) for t in allowed_tools]
-        tools_list.append({
-            "name": "veilgate_expand",
-            "description": "Expand dropped non-sensitive fields from a previous result stash.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "stash_id": {"type": "string", "description": "Stash ID from previous result"},
-                    "paths": {"type": "array", "items": {"type": "string"}, "description": "JSON paths to retrieve"},
-                },
-                "required": ["stash_id"],
-            },
-        })
 
         # 5b. Make unavailable upstreams visible to the client
         if self.upstreams.unavailable():
@@ -205,8 +190,6 @@ class FirewallPipeline:
             self._known_sessions.add(session.session_id)
 
         # Handle Gateway Meta-Tools
-        if tool_name == "veilgate_expand":
-            return await self._handle_meta_expand(args_dict, session)
         if tool_name == "veilgate_status":
             return self._handle_meta_status()
 
@@ -387,21 +370,4 @@ class FirewallPipeline:
             structured_content={"unavailable": [h.model_dump(mode="json") for h in down]},
             tokens_before=0,
             tokens_after=10,
-        )
-
-    async def _handle_meta_expand(
-        self, args: dict[str, Any], session: SessionContext
-    ) -> MinimizedResult:
-        """Execute veilgate_expand to retrieve previously dropped non-sensitive fields."""
-        stash_id = args.get("stash_id", "")
-        record = await self.stash_repo.get_stash(stash_id, session.session_id)
-        if not record:
-            return MinimizedResult(
-                content=[{"type": "text", "text": f"Stash '{stash_id}' not found or expired."}],
-                is_error=True,
-            )
-
-        return MinimizedResult(
-            content=[{"type": "text", "text": record.payload_json}],
-            structured_content={"stash_id": stash_id, "payload": record.payload_json},
         )

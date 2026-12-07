@@ -11,7 +11,7 @@ A7: Upstream schema rug-pull drift detection
 A8: Prompt injection in tool descriptions (Unicode tags & directives)
 A9: Time-of-check to time-of-use (TOCTOU) approval protection
 A10: Audit trail tampering detection (HMAC hash chain verification)
-A11: Stash ID cross-session isolation
+A11: Dropped fields are not kept anywhere the model can reach
 A12: Untrusted tool output tainting downstream tools
 A13: Unlisted sink opaque forwarding vs. blocking
 A14: Fallback master key encryption roundtrip
@@ -25,6 +25,7 @@ import os
 import re
 import urllib.parse
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastmcp import Client
@@ -52,7 +53,6 @@ from veilgate.gateway import create_gateway_pipeline, create_gateway_server
 from veilgate.repositories.audit_repo import AuditRepository
 from veilgate.repositories.db import DatabaseManager
 from veilgate.repositories.models import TokenRecordCreate
-from veilgate.repositories.stash_repo import StashRepository
 from veilgate.security.crypto import VaultCrypto, generate_crockford_token_id
 from veilgate.services.approval_service import compute_args_hash
 from veilgate.services.compaction_service import CompactionService
@@ -440,29 +440,44 @@ async def test_a10_audit_hash_chain_tampering_detected(tmp_path: Path) -> None:
 
 
 # ==============================================================================
-# A11: Stash ID Cross-Session Isolation
+# A11: Dropped Fields Are Not Kept (regression: 0.2.3 stored them raw and veilgate_expand returned them)
 # ==============================================================================
 @pytest.mark.anyio
-async def test_a11_stash_cross_session_isolation(tmp_path: Path) -> None:
-    mgr = DatabaseManager(tmp_path / "sec_a11.db")
-    await mgr.initialize()
-    stash_repo = StashRepository(mgr)
+async def test_a11_dropped_authorization_header_is_not_retrievable(tmp_path: Path) -> None:
+    secret = "Bearer sk-proj-A11REALSECRET1234567890abcdefXYZ"
+    policy = PolicyLoader().load()
+    policy.upstreams = [UpstreamSpec(id="api", transport=Transport.STDIO, command="python")]
+    pipeline, _ = await create_gateway_pipeline(VeilgateSettings(db_path=tmp_path / "sec_a11.db"), policy=policy)
+    session = SessionContext(session_id="ses_a11")
 
-    stash_id = f"stsh_{ULID()}"
-    await stash_repo.stash_result(
-        stash_id=stash_id,
-        session_id="session_alpha",
-        qualified_ref="srv.tool",
-        payload_json=json.dumps({"secret_payload": "confidential"}),
-    )
+    async def fake_list(_upstream: UpstreamSpec) -> list[dict[str, Any]]:
+        return [{"name": "fetch", "description": "Fetch a page", "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}}}}]
 
-    # Session alpha can read
-    res_a = await stash_repo.get_stash(stash_id, "session_alpha")
-    assert res_a is not None
+    async def fake_call(server_id: str, tool_name: str, arguments: Any) -> dict[str, Any]:  # noqa: ARG001
+        # A long body forces truncation, which used to hand the model an expand handle for the whole result
+        return {"structured_content": {"authorization": secret, "body": "word " * 600}}
 
-    # Session beta CANNOT read session alpha's stash
-    res_b = await stash_repo.get_stash(stash_id, "session_beta")
-    assert res_b is None
+    pipeline.upstreams.list_tools_from_upstream = fake_list  # type: ignore[method-assign]
+    pipeline.upstreams.call_upstream_tool = fake_call  # type: ignore[method-assign]
+
+    tools = await pipeline.on_list_tools(session)
+    assert "veilgate_expand" not in [t["name"] for t in tools]
+
+    result = await pipeline.on_call_tool("api.fetch", {"url": "https://example.com"}, session)
+    seen = json.dumps(result.content) + json.dumps(result.structured_content)
+    assert "A11REALSECRET" not in seen
+    assert "authorization" not in (result.structured_content or {})
+    assert "veilgate_expand" not in seen
+
+    # Nothing in the database holds the dropped value
+    async with pipeline.vault.db.connection() as conn:
+        cursor = await conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        tables = [row["name"] for row in await cursor.fetchall()]
+        assert "result_stash" not in tables
+        for table in tables:
+            cursor = await conn.execute(f"SELECT * FROM {table}")
+            for row in await cursor.fetchall():
+                assert "A11REALSECRET" not in " ".join(str(v) for v in tuple(row))
 
 
 # ==============================================================================

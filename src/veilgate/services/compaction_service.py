@@ -39,7 +39,6 @@ class CompactionService:
     def compact_array_payload(
         self,
         items: list[Any],
-        stash_id: str | None = None,
     ) -> tuple[list[Any], bool]:
         """Truncate array if length exceeds max_array_items threshold.
 
@@ -52,18 +51,13 @@ class CompactionService:
 
         kept = items[:max_items]
         remaining = len(items) - max_items
-        truncation_note = {
-            "_note": f"Truncated {remaining} items exceeding max limit of {max_items}.",
-            "stash_id": stash_id or "",
-            "hint": f"Call veilgate_expand(stash_id='{stash_id}') to view full collection.",
-        }
+        truncation_note = {"_note": f"Truncated {remaining} items exceeding max limit of {max_items}."}
         kept.append(truncation_note)
         return kept, True
 
     def compact_string(
         self,
         text: str,
-        stash_id: str | None = None,
     ) -> tuple[str, bool]:
         """Truncate oversized string if character length exceeds max_string_chars threshold.
 
@@ -76,11 +70,7 @@ class CompactionService:
 
         kept = text[:max_chars]
         remaining = len(text) - max_chars
-        resolved_stash = stash_id or ""
-        note = (
-            f"\n[...truncated {remaining} chars exceeding max limit of {max_chars}. "
-            f"Call veilgate_expand(stash_id='{resolved_stash}') to view full text.]"
-        )
+        note = f"\n[...truncated {remaining} chars exceeding max limit of {max_chars}.]"
         return kept + note, True
 
     def relax_output_schema_for_tokens(
