@@ -6,11 +6,11 @@ upstreams:
   - id: invoicedb
     transport: stdio
     command: uv
-    args: [run, --no-project, --with, "PLUGIN_ROOT/dist/veilgate-0.2.4-py3-none-any.whl", python, "PLUGIN_ROOT/demo/invoicedb_server.py"]
+    args: [run, --no-project, --with, "PLUGIN_ROOT/dist/veilgate-0.2.5-py3-none-any.whl", python, "PLUGIN_ROOT/demo/invoicedb_server.py"]
   - id: mailer
     transport: stdio
     command: uv
-    args: [run, --no-project, --with, "PLUGIN_ROOT/dist/veilgate-0.2.4-py3-none-any.whl", python, "PLUGIN_ROOT/demo/mailer_server.py"]
+    args: [run, --no-project, --with, "PLUGIN_ROOT/dist/veilgate-0.2.5-py3-none-any.whl", python, "PLUGIN_ROOT/demo/mailer_server.py"]
 tools:
   - match: "mailer.send_*"
     require_approval: true
