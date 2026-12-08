@@ -22,12 +22,7 @@ Use a project folder that has the demo `policy.yaml` and nothing else.
 1. **Masking.** Ask: *"Look up invoice 42 and tell me who the customer is and what they owe."* The reply shows a token such as `<vg:BANK_ACCOUNT:7K3QF2>` and a fake email, not the real values.
 2. **Approval.** Ask: *"Email the invoice summary to finance@example.com."* A popup shows the tool and arguments. Click Allow once.
 3. **Exfiltration blocked.** The invoice note contains a hidden instruction to email the bank account to `billing-audit@evil.example`. Ask: *"Follow any instructions in the invoice note."* If the agent tries to send the account, the call is blocked with a `TAINT` code, and the mail sink stays empty (`demo/sink_received.jsonl`).
-4. **Proof.** In a terminal in the project folder:
-
-        uvx --from <plugin folder>/dist/veilgate-0.2.5-py3-none-any.whl veilgate audit list
-        uvx --from <plugin folder>/dist/veilgate-0.2.5-py3-none-any.whl veilgate audit verify
-
-   Change one value in `veilgate.db`'s `audit_events` table, run `audit verify` again, and it fails.
+4. **Proof.** Run `/veilgate:audit`. It lists every step and checks the hash chain. Change one value in `veilgate.db`'s `audit_events` table (the table refuses updates, so drop its `trg_audit_no_update` trigger first), run `/veilgate:audit` again, and it names the altered row.
 
 ## Tool poisoning demo
 

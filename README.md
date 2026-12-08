@@ -19,6 +19,7 @@ Then, in a project folder, start `claude` and run:
 
 1. `/veilgate:setup`, which writes a demo `policy.yaml` (a fake invoice database and a fake mailer).
 2. `/mcp`, then reconnect `plugin:veilgate:veilgate`.
+3. `/veilgate:audit` at any time, to see the audit log and check that nobody has altered it.
 
 The three-minute demo script is in [plugins/veilgate/README.md](plugins/veilgate/README.md).
 
