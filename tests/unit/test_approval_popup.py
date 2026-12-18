@@ -37,11 +37,26 @@ SLEEPER = [sys.executable, "-c", "import time; time.sleep(120)"]
 
 
 class _EnvWithoutPytest:
-    """`os.environ.get` as the approval service sees it, minus the variable that tells it a test is running."""
+    """`os.environ.get` as the approval service sees it, minus the variable that tells it a test is running.
+
+    It also reports a display, so the popup is launched on a headless Linux CI runner too (the popup itself is faked by `popups`).
+    """
 
     @staticmethod
     def get(name: str, default: str | None = None) -> str | None:
-        return default if name == "PYTEST_CURRENT_TEST" else os.environ.get(name, default)
+        if name == "PYTEST_CURRENT_TEST":
+            return default
+        if name == "DISPLAY":
+            return os.environ.get(name) or ":0"
+        return os.environ.get(name, default)
+
+
+class _HeadlessEnv:
+    """`os.environ.get` for a Linux machine with no display and no running test."""
+
+    @staticmethod
+    def get(name: str, default: str | None = None) -> str | None:
+        return default if name in ("PYTEST_CURRENT_TEST", "DISPLAY", "WAYLAND_DISPLAY") else os.environ.get(name, default)
 
 
 @pytest.fixture
@@ -175,3 +190,10 @@ async def test_a_cancelled_request_does_not_leave_its_popup_behind(service: Appr
     with pytest.raises(asyncio.CancelledError):
         await task
     assert await until(lambda: popups[0].poll() is not None, 5)
+
+
+def test_no_popup_is_launched_on_linux_without_a_display(monkeypatch: pytest.MonkeyPatch, popups: list[Any]) -> None:
+    monkeypatch.setattr(approval_service, "os", SimpleNamespace(environ=_HeadlessEnv()))
+    monkeypatch.setattr(approval_service, "sys", SimpleNamespace(platform="linux", executable=sys.executable))
+    assert _ask_gui_or_terminal_choice(REF, ARGS, "APPROVAL_REQUIRED", 60) is None
+    assert popups == [], "a popup was launched with no display to show it on"
