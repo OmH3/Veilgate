@@ -39,7 +39,7 @@ Policy rules, in the order they apply: an explicit `allow: false` wins; then the
 
 ## The full version
 
-A larger build, with automatic project setup, a keyring, a tool-list optimizer and more, is kept on the [`full`](https://github.com/OmH3/Veilgate/tree/full) branch (tag `full-v0.1.11`).
+A larger build, with automatic project setup, a keyring, a tool-list optimizer and more, is kept at the [`full-v0.1.11`](https://github.com/OmH3/Veilgate/tree/full-v0.1.11) tag.
 
 ## License
 
