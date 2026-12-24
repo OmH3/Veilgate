@@ -142,7 +142,8 @@ def catalog_approve(
             typer.secho(f"Tool '{tool}' not found in catalog.", fg=typer.colors.RED)
             raise typer.Exit(code=1)
         await repo.upsert_tool(entry.model_copy(update={"pinned_fp": entry.fingerprint, "status": "active"}))
-        typer.secho(f"SUCCESS | Tool '{tool}' approved and pinned to fingerprint {entry.fingerprint[:12]}!", fg=typer.colors.GREEN)
+        typer.secho(f"SUCCESS | Tool '{tool}' approved and pinned to fingerprint {entry.fingerprint}", fg=typer.colors.GREEN)
+        typer.echo("If policy.yaml also lists this tool under pinned_fingerprints, put this fingerprint there too: both pins must match.")
 
     asyncio.run(_approve())
 
@@ -175,10 +176,9 @@ def run(
     """Start the Veilgate gateway on stdio."""
     settings = VeilgateSettings(policy_path=config)
     loader = PolicyLoader(policy_path=config)
-    policy = loader.load()
 
     async def _start() -> None:
-        pipeline, _ = await create_gateway_pipeline(settings, policy=policy, policy_loader=loader)
+        pipeline, _ = await create_gateway_pipeline(settings, policy_loader=loader)
         server = create_gateway_server(settings, pipeline)
         await pipeline.upstreams.warm_up(settings.upstream_warm_up_seconds)
         await server.run_async(transport="stdio")

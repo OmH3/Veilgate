@@ -1,9 +1,14 @@
-"""Stores the policy a human last accepted, encrypted with the vault key so that it can be neither read nor replaced in the database."""
+"""Stores the policy a human last accepted, encrypted with the vault key.
+
+Without the key the text can be neither read nor made up, and it is tied to its policy file, so a row copied from another file or table is refused.
+Not detected: putting back an older row of the same file.
+"""
 
 import json
 from datetime import UTC, datetime
 
 from veilgate.config.constants import TABLE_ACCEPTED_POLICY
+from veilgate.exceptions.types import VaultCryptoError
 from veilgate.repositories.db import DatabaseManager
 from veilgate.security.crypto import VaultCrypto
 
@@ -19,16 +24,25 @@ class AcceptedPolicyRepository:
         """Return the accepted text for this file, or None when none was ever accepted.
 
         Raises:
-            VaultCryptoError: if a stored text cannot be decrypted. The caller must not treat that as "none".
+            VaultCryptoError: if a stored text cannot be decrypted or belongs elsewhere. The caller must not treat that as "none".
         """
         async with self.db.connection() as conn:
             cursor = await conn.execute(f"SELECT ciphertext, nonce FROM {TABLE_ACCEPTED_POLICY} WHERE policy_path = ?;", (policy_path,))
             row = await cursor.fetchone()
-        return None if row is None else str(json.loads(self.crypto.decrypt(row["ciphertext"], row["nonce"]))["text"])
+        if row is None:
+            return None
+        plaintext = self.crypto.decrypt(row["ciphertext"], row["nonce"])
+        try:
+            stored = json.loads(plaintext)
+            if stored["policy_path"] == policy_path:
+                return str(stored["text"])
+        except (json.JSONDecodeError, KeyError, TypeError):
+            pass  # not something `save` wrote: refused below
+        raise VaultCryptoError("The stored accepted policy does not belong to this policy file")
 
     async def save(self, policy_path: str, text: str) -> None:
         """Record `text` as the accepted policy for this file."""
-        ciphertext, nonce = self.crypto.encrypt(json.dumps({"text": text}))
+        ciphertext, nonce = self.crypto.encrypt(json.dumps({"policy_path": policy_path, "text": text}))
         async with self.db.connection() as conn:
             await conn.execute(
                 f"""

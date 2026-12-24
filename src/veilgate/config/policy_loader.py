@@ -45,6 +45,17 @@ def parse_yaml_mapping(text: str, name: str) -> dict[str, Any]:
     return content
 
 
+def _without_internal_fields(settings: dict[str, Any]) -> dict[str, Any]:
+    """Drop the fields that only the loader fills in. A policy change review does not list them, so an edit could hide in them."""
+    kept = {name: value for name, value in settings.items() if not str(name).startswith("loaded_")}
+    if isinstance(kept.get("tools"), list):
+        kept["tools"] = [
+            {name: value for name, value in rule.items() if name != "shapes_results_only"} if isinstance(rule, dict) else rule
+            for rule in kept["tools"]
+        ]
+    return kept
+
+
 def load_yaml_file(path: Path) -> dict[str, Any]:
     """Safely parse a YAML file into a dictionary.
 
@@ -115,7 +126,6 @@ class PolicyLoader:
         self.packs_dir: Path = packs_dir or PACKS_DIR
         self._cached_policy: VeilgatePolicy | None = None
         self.loaded_text: str | None = None  # the policy.yaml text the cached policy was compiled from
-        self.granted_text: str | None = None  # the text an "Allow always" choice wrote, until the policy guard has recorded it
 
     def read_text(self) -> str | None:
         """The current text of policy.yaml, or None when there is no file."""
@@ -129,8 +139,9 @@ class PolicyLoader:
     def compile(self, text: str) -> VeilgatePolicy:
         """Validate a policy text and compile it with the declarative rule packs in packs/*.yaml. Nothing is cached."""
         name = self.policy_path.name if self.policy_path else "policy"
+        settings = _without_internal_fields(parse_yaml_mapping(text, name))
         try:
-            policy = VeilgatePolicy.model_validate(parse_yaml_mapping(text, name))
+            policy = VeilgatePolicy.model_validate(settings)
         except ValidationError as e:
             raise ConfigError(safe_message=f"Policy validation failed: {e}", details={"policy_path": str(self.policy_path)}) from e
         self._compile_flat_keywords(policy)
@@ -266,8 +277,8 @@ class PolicyLoader:
                     except Exception as e:
                         logger.warning(f"Failed to parse arg guard in {pack_file.name}: {e}")
 
-    def allow_always(self, pattern: str) -> None:
-        """Save an "Allow always" choice as an allow rule at the top of policy.yaml's tools, then reload.
+    def allow_always(self, pattern: str) -> str:
+        """Save an "Allow always" choice as an allow rule at the top of policy.yaml's tools, then reload. Returns the new text of the file.
 
         Refused when the file is no longer the text in force: rewriting it would turn an edit nobody reviewed into the accepted policy.
         """
@@ -290,7 +301,7 @@ class PolicyLoader:
             else:
                 tools_list.insert(0, {"match": pattern, "allow": True, "require_approval": False})
             user_raw["tools"] = tools_list
-            new_text = yaml.safe_dump(user_raw, sort_keys=False)
+            new_text: str = yaml.safe_dump(user_raw, sort_keys=False)
             self.policy_path.write_text(new_text, encoding="utf-8")
         except OSError as e:
             raise ConfigError(
@@ -298,5 +309,5 @@ class PolicyLoader:
                 details={"file": str(self.policy_path)},
             ) from e
         self.use(new_text, self.compile(new_text))
-        self.granted_text = new_text
         logger.info(f"SUCCESS | Allow always saved for {pattern} in {self.policy_path.name}")
+        return new_text

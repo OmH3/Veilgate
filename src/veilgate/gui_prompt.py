@@ -200,8 +200,8 @@ def show_approval_dialog(tool_name: str, server_id: str, reason: str, args_json:
 
 
 def main() -> None:
-    """CLI entrypoint for internal popup subprocess."""
-    if len(sys.argv) < 5:
+    """CLI entrypoint for internal popup subprocess. The arguments to show come on stdin: a command line is limited in length."""
+    if len(sys.argv) < 4:
         sys.stdout.write("3\n")
         sys.stdout.flush()
         return
@@ -209,7 +209,7 @@ def main() -> None:
     tool_name = sys.argv[1]
     server_id = sys.argv[2]
     reason = sys.argv[3]
-    args_json = sys.argv[4]
+    args_json = sys.stdin.read()
     choice = show_approval_dialog(tool_name, server_id, reason, args_json)
     sys.stdout.write(f"{choice}\n")
     sys.stdout.flush()

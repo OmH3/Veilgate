@@ -30,7 +30,6 @@ from veilgate.services.catalog_service import CatalogService
 from veilgate.services.compaction_service import CompactionService
 from veilgate.services.injection_service import InjectionService
 from veilgate.services.minimizer_service import MinimizerService
-from veilgate.services.models import SessionContext
 from veilgate.services.policy_guard_service import PolicyGuardService
 from veilgate.services.taint_service import TaintService
 from veilgate.services.tokenizer_service import TokenizerService
@@ -76,7 +75,7 @@ async def create_gateway_pipeline(
     )
     policy_guard = PolicyGuardService(loader, AcceptedPolicyRepository(db_manager, crypto), approval_service, audit_service)
     is_built_in_code = policy is not None and policy_loader is None
-    resolved_policy = policy if policy is not None and is_built_in_code else await policy_guard.start(SessionContext(session_id="gateway"))
+    resolved_policy = policy if policy is not None and is_built_in_code else await policy_guard.start()
     if not resolved_policy.loaded_detectors:
         loader._load_packs(resolved_policy)
 
