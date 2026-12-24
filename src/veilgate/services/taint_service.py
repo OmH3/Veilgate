@@ -19,6 +19,7 @@ from veilgate.config.policy_models import (
     PolicyLayer,
     SensitivityClass,
     SinkMacro,
+    TrustLevel,
     UnlistedSinkPolicy,
     VeilgatePolicy,
 )
@@ -256,6 +257,18 @@ class TaintService:
 
             finding.record = record
 
+            # A token is accepted only exactly as it was issued: the label in it is the model's text, not a fact about the value
+            if finding.rendered.casefold() != record.rendered.casefold():
+                verdicts.append(
+                    TaintVerdict(
+                        finding=finding,
+                        decision="BLOCK",
+                        reason=ReasonCode.TOKEN_SCOPE_MISMATCH,
+                        matched_layer=PolicyLayer.PACK,
+                    )
+                )
+                continue
+
             # 1. Blocked token types check
             if tool_policy and record.token_type in tool_policy.blocked_token_types:
                 verdicts.append(
@@ -297,7 +310,7 @@ class TaintService:
                         )
                         arg_guard_blocked = True
                         break
-                    if ag.allowed_token_types and finding.token_type not in ag.allowed_token_types:
+                    if ag.allowed_token_types and record.token_type not in ag.allowed_token_types:
                         verdicts.append(
                             TaintVerdict(
                                 finding=finding,
@@ -362,6 +375,14 @@ class TaintService:
 
         return TaintPlan(verdicts=verdicts)
 
+    def _is_trusted_by_user(self, target_ref: ToolRef) -> bool:
+        """True when policy.yaml itself says `trust: trusted` for this tool or its server. Inferred trust does not count."""
+        stated = (TrustLevel.TRUSTED, TrustLevel.UNTRUSTED)
+        rule = next((t for t in self.policy.tools if t.trust in stated and fnmatch.fnmatch(target_ref.qualified.lower(), t.match.lower())), None)
+        if rule:
+            return rule.trust == TrustLevel.TRUSTED
+        return any(u.id == target_ref.server and u.trust == TrustLevel.TRUSTED for u in self.policy.upstreams)
+
     def _check_sink_allowed(
         self,
         target_ref: ToolRef,
@@ -379,11 +400,12 @@ class TaintService:
             return False
 
         if sinks == SinkMacro.TRUSTED_READ.value:
-            # Same server read or trusted read (excluding open-world tools)
-            if catalog_entry:
-                is_read = Capability.READ.value in catalog_entry.capabilities
-                return is_read and not catalog_entry.is_open_world
-            return True
+            # A read tool of the server the value came from, or of one the user trusts by name; never an open-world tool. The capability
+            # alone is not enough: it is guessed from the tool's name, which the server chooses.
+            is_known_server = target_ref.server == ToolRef.parse(record.origin_ref).server or self._is_trusted_by_user(target_ref)
+            if not is_known_server or catalog_entry is None:
+                return False
+            return Capability.READ.value in catalog_entry.capabilities and not catalog_entry.is_open_world
 
         if sinks == SinkMacro.SAME_SERVER_READ.value:
             origin_server = record.origin_ref.split(".")[0]
