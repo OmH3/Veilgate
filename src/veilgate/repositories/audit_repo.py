@@ -41,7 +41,6 @@ class AuditRepository:
 
     def __init__(self, db_manager: DatabaseManager) -> None:
         self.db: DatabaseManager = db_manager
-        self._last_row_hash: str | None = None
 
     async def record(
         self,
@@ -58,15 +57,14 @@ class AuditRepository:
         event_ts = ts or datetime.now(UTC).isoformat()
 
         async with self.db.connection() as conn:
-            # 1. Fetch hash of latest committed row if not cached
-            if self._last_row_hash is None:
-                cursor = await conn.execute(
-                    f"SELECT row_hash FROM {TABLE_AUDIT_EVENTS} ORDER BY seq DESC LIMIT 1;"
-                )
-                row = await cursor.fetchone()
-                prev_hash = row["row_hash"] if row is not None else ("0" * 64)
-            else:
-                prev_hash = self._last_row_hash
+            # 1. Fetch the latest hash under the write lock: another task, or another gateway on this database, may have written since,
+            # and two rows with the same predecessor would read as tampering
+            await conn.execute("BEGIN IMMEDIATE;")
+            cursor = await conn.execute(
+                f"SELECT row_hash FROM {TABLE_AUDIT_EVENTS} ORDER BY seq DESC LIMIT 1;"
+            )
+            row = await cursor.fetchone()
+            prev_hash = row["row_hash"] if row is not None else ("0" * 64)
 
             # 2. Compute current row hash
             row_hash = compute_row_hash(
@@ -103,7 +101,6 @@ class AuditRepository:
                 ),
             )
             await conn.commit()
-            self._last_row_hash = row_hash
             seq_id = int(ins_cur.lastrowid or 1)
 
             return AuditEventRecord(
