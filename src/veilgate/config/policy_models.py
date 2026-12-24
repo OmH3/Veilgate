@@ -233,6 +233,10 @@ class ToolPolicySpec(BaseModel):
         default=False,
         description="Forces human approval before invocation regardless of risk level.",
     )
+    shapes_results_only: bool = Field(
+        default=False,
+        description="Set by the loader on the rule it compiles from `protect` and `drop`: it masks results and never decides access.",
+    )
 
 
 class CompactionSpec(BaseModel):

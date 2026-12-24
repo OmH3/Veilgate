@@ -195,6 +195,7 @@ class PolicyLoader:
                 match="*.*",
                 allow=True,
                 field_rules=synthetic_field_rules,
+                shapes_results_only=True,
             )
             policy.tools.append(global_tool_spec)
 
