@@ -26,13 +26,13 @@ Use a project folder that has the demo `policy.yaml` and nothing else.
 
 ## Tool poisoning demo
 
-1. Use the demo once, so that Veilgate has seen the tool. It pins every tool the first time it sees it.
-2. Change the tool's description or schema in `demo/invoicedb_server.py` (add a parameter) and reconnect. The tool is quarantined and calls are denied.
+1. Pin the tool: `veilgate catalog approve invoicedb.get_invoice`.
+2. Change the tool's schema in `demo/invoicedb_server.py` (add a parameter) and reconnect. The tool is quarantined and calls are denied.
 3. Release it after review with `veilgate catalog approve invoicedb.get_invoice`.
 
-A tool whose description contains instructions aimed at the agent is quarantined the same way.
+A tool whose description contains instructions aimed at the agent is quarantined the same way (its error text says "schema fingerprint mismatch", which is a known wrong message for this case).
 
 ## What is in this version
 
 `veilgate run`, `veilgate policy init`, `veilgate keygen`, `veilgate audit verify|list|export`, `veilgate catalog list|approve`.
-The policy is one file, `policy.yaml`. "Allow always" writes a rule into it. Any other edit takes effect only after you accept it in a popup that lists what changed. The master key is a file created on first run.
+The policy is one file, `policy.yaml`. "Allow always" writes a rule into it. The master key is a file created on first run.

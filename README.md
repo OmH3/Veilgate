@@ -9,6 +9,8 @@ A privacy firewall between AI agents and their MCP tools. It runs on your machin
 - **Guards its own policy.** An edit to `policy.yaml` takes effect only after you accept it in a popup that lists what changed, even across a restart.
 - **Keeps proof.** Every step goes into a tamper-evident audit log you can verify.
 
+This describes the source in this repository. The Claude Code plugin still installs 0.2.6, which pins only the tools you approve by hand, applies an edited `policy.yaml` at once, and releases a token to any server's read tool.
+
 ## Install the Claude Code plugin
 
 Needs [uv](https://docs.astral.sh/uv/) on your PATH and Claude Code with plugin support.
@@ -40,7 +42,7 @@ Policy rules, in the order they apply: an explicit `allow: false` wins; then the
 
 ## Know the limits
 
-- A legitimate update of a server also changes its tools, so they are quarantined until you run `veilgate catalog approve <server.tool>`.
+- A legitimate update of a server also changes its tools, so they are quarantined until you run `veilgate catalog approve <server.tool>`. A tool you also pinned in `policy.yaml` needs the new fingerprint there too.
 - The first `policy.yaml` and the first version of each tool are trusted as they are: there is nothing to compare them with.
 - A policy change nobody answers in time, or that you refuse, is not asked about again until you edit the file again or reconnect.
 - Veilgate does not stop a program that runs as you with full shell access. It can delete `veilgate.db`, run `veilgate catalog approve` or read the keys. Do not let the agent do these things unattended.
