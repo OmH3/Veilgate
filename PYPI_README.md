@@ -23,10 +23,10 @@ As AI agents connect to databases, filesystems, and external APIs via MCP, they 
 ### Key Capabilities
 
 - **Cryptographic Data Minimization (`protect` & `drop`):** Intercepts sensitive fields and inline PII/secrets, encrypts raw values locally in an AES-256-GCM vault, and replaces them with format-preserving synthetic tokens (`<vg:SALARY:101YJQ>`, `<vg:SSN:F36N37>`) while stripping unnecessary bloat fields.
-- **Cross-MCP Taint Tracking & Egress Guard:** Tracks token provenance across MCP servers and blocks unauthorized attempts to pass vaulted tokens into external or untrusted sinks (`TAINT_ARG_GUARD_BLOCKED`), while transparently rehydrating authorized tokens for trusted internal tools.
+- **Cross-MCP Taint Tracking & Egress Guard:** Tracks token provenance across MCP servers and blocks unauthorized attempts to pass vaulted tokens into external or untrusted sinks (`TAINT_ARG_GUARD_BLOCKED`), while transparently rehydrating tokens for the server they came from and for servers marked `trust: trusted`.
 - **Native Human-in-the-Loop (HITL) Approval Modal:** Pauses guarded or high-risk tool calls and prompts the human reviewer via an always-on-top native GUI popup modal (or the desktop companion) with **`[1] Allow Once`**, **`[2] Allow Always`**, or **`[3] Deny`**.
 - **Lossless Context Diet:** Compacts verbose JSON schemas and uses BM25 adaptive search (`veilgate_search_tools`) to keep agent context windows lean.
-- **Rug-Pull & Prompt Injection Defense:** Pins SHA-256 tool schema fingerprints and scans descriptions for hidden instructions or Unicode tag smuggling.
+- **Rug-Pull & Prompt Injection Defense:** Pins a SHA-256 fingerprint of each tool's description and schemas the first time it is seen, and scans descriptions for hidden instructions or Unicode tag smuggling.
 - **Tamper-Evident Audit Ledger:** Records every discovery, tool call, token transformation, and approval decision in an append-only, HMAC/SHA-256 hash-chained SQLite WAL ledger.
 
 ---

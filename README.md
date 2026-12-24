@@ -2,10 +2,11 @@
 
 A privacy firewall between AI agents and their MCP tools. It runs on your machine, so your data never passes through anyone else.
 
-- **Hides sensitive data.** The model sees a token such as `<vg:BANK_ACCOUNT:7K3QF2>`, never the real value. The real value is put back only when a trusted tool is called.
+- **Hides sensitive data.** The model sees a token such as `<vg:BANK_ACCOUNT:7K3QF2>`, never the real value. The real value goes back only to a read tool of the server it came from, or of a server you mark `trust: trusted` in `policy.yaml`.
 - **Stops data from leaving.** A sensitive token cannot be placed in free-text arguments such as an email body, a query or a URL.
 - **Asks a human first.** Risky calls (for example sending email) wait for an approve or deny prompt.
-- **Catches tool tampering.** A tool whose schema changes after you trusted it, or whose description hides instructions, is quarantined until you approve it.
+- **Catches tool tampering.** A tool is pinned the first time it is seen. If its description or schema changes later, or its description hides instructions, it is quarantined until you approve it.
+- **Guards its own policy.** An edit to `policy.yaml` takes effect only after you accept it in a popup that lists what changed, even across a restart.
 - **Keeps proof.** Every step goes into a tamper-evident audit log you can verify.
 
 ## Install the Claude Code plugin
@@ -36,6 +37,13 @@ To update later: `claude plugin marketplace update veilgate`, then `claude plugi
 Commands: `run`, `keygen`, `policy init`, `audit verify|list|export`, `catalog list|approve`.
 
 Policy rules, in the order they apply: an explicit `allow: false` wins; then the first matching rule in `tools:` (including rules saved by "Allow always"); then `default_tool_allow`.
+
+## Know the limits
+
+- A legitimate update of a server also changes its tools, so they are quarantined until you run `veilgate catalog approve <server.tool>`.
+- The first `policy.yaml` and the first version of each tool are trusted as they are: there is nothing to compare them with.
+- A policy change nobody answers in time, or that you refuse, is not asked about again until you edit the file again or reconnect.
+- Veilgate does not stop a program that runs as you with full shell access. It can delete `veilgate.db`, run `veilgate catalog approve` or read the keys. Do not let the agent do these things unattended.
 
 ## The full version
 
