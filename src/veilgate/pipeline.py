@@ -9,7 +9,7 @@ from typing import Any
 from ulid import ULID
 
 from veilgate.config.constants import ReasonCode
-from veilgate.config.policy_models import UpstreamSpec
+from veilgate.config.policy_models import UpstreamSpec, VeilgatePolicy
 from veilgate.exceptions.types import (
     ApprovalDeniedError,
     ApprovalTimeoutError,
@@ -32,6 +32,7 @@ from veilgate.services.models import (
     SessionContext,
     ToolRef,
 )
+from veilgate.services.policy_guard_service import PolicyGuardService
 from veilgate.services.taint_service import TaintService
 from veilgate.services.tokenizer_service import TokenizerService
 from veilgate.services.upstream_registry import UpstreamRegistry
@@ -54,6 +55,7 @@ class FirewallPipeline:
         approval_service: ApprovalService,
         audit_service: AuditService,
         upstream_registry: UpstreamRegistry,
+        policy_guard: PolicyGuardService,
     ) -> None:
         self.sessions: SessionRepository = session_repo
         self.catalog_repo: CatalogRepository = catalog_repo
@@ -64,31 +66,32 @@ class FirewallPipeline:
         self.approvals: ApprovalService = approval_service
         self.audit: AuditService = audit_service
         self.upstreams: UpstreamRegistry = upstream_registry
+        self.policy_guard: PolicyGuardService = policy_guard
         self.vault: VaultRepository = taint_service.vault_repo
         self.tokenizer: TokenizerService = minimizer_service.tokenizer
         self._known_sessions: set[str] = set()
         self._last_list_audit_state: dict[str, tuple[int, bool]] = {}
+        self._checked_servers: set[str] = set()  # servers whose tools this process has read and compared with their pins
 
-    def _sync_live_policy(self) -> None:
-        """Hot-reload policy.yaml when backed by disk files."""
-        loader = getattr(self.approvals, "policy_loader", None)
-        if (
-            loader
-            and getattr(loader, "_cached_policy", None) is not None
-            and getattr(loader, "policy_path", None)
-            and loader.policy_path.exists()
-        ):
-            try:
-                latest = loader.load(force_reload=True)
-                self.acl.policy = latest
-                self.upstreams.policy = latest
-                self.taint.policy = latest
-                self.minimizer.policy = latest
-            except Exception as e:
-                logger.warning(f"Policy hot-reload skipped: {e}")
+    async def aclose(self) -> None:
+        """Stop an open policy review and release the upstream processes."""
+        await self.policy_guard.aclose()
+        await self.upstreams.aclose()
+
+    async def _sync_policy(self, session: SessionContext) -> None:
+        """Switch every service to a policy that was accepted since the last request, if there is one."""
+        accepted: VeilgatePolicy | None = await self.policy_guard.sync(session)
+        if accepted is None:
+            return
+        self.acl.policy = accepted
+        self.catalog_svc.policy = accepted
+        self.upstreams.policy = accepted
+        self.taint.policy = accepted
+        self.minimizer.policy = accepted
+        self._checked_servers.clear()  # a server's trust, pins or command may be different now
 
     async def _audit_quarantine(self, entry: CatalogEntryRecord, session: SessionContext) -> None:
-        """Record that discovery quarantined a tool: its schema changed after approval, or its description was flagged."""
+        """Record that discovery quarantined a tool: its definition changed after it was pinned, or its description was flagged."""
         drifted = bool(entry.pinned_fp and entry.pinned_fp != entry.fingerprint)
         details: dict[str, Any] = {
             "step": "discovery",
@@ -109,7 +112,7 @@ class FirewallPipeline:
         self, session: SessionContext
     ) -> list[dict[str, Any]]:
         """Orchestrate tool discovery: ingest upstreams, enforce ACL, and compact catalog."""
-        self._sync_live_policy()
+        await self._sync_policy(session)
 
         # Ensure session record exists
         if session.session_id not in self._known_sessions:
@@ -126,21 +129,11 @@ class FirewallPipeline:
             if error is not None:
                 await self._note_upstream_failure(upstream.id, error, session, tool=None, outage=True)
                 continue
-            await self._note_upstream_up(upstream.id, session)
-            for tool_data in raw_tools:
-                before = await self.catalog_repo.get_tool(ToolRef(server=upstream.id, tool=tool_data["name"]).qualified)
-                entry = await self.catalog_svc.ingest_tool(
-                    server_id=upstream.id,
-                    tool_name=tool_data["name"],
-                    description=tool_data.get("description", ""),
-                    input_schema=tool_data.get("inputSchema"),
-                    output_schema=tool_data.get("outputSchema"),
-                )
-                if entry.status == "quarantined" and not (before and before.status == "quarantined"):
-                    await self._audit_quarantine(entry, session)
+            await self._ingest_tools(upstream.id, raw_tools, session)
 
         # 2. Retrieve catalog and filter via ACL
-        all_catalog = await self.catalog_repo.list_tools()
+        server_ids = {u.id for u in configured}
+        all_catalog = [t for t in await self.catalog_repo.list_tools() if t.server_id in server_ids]
         allowed_tools = self.acl.filter_catalog(all_catalog, session)
 
         # 3. Expose the allowed tools with their original schemas
@@ -177,7 +170,7 @@ class FirewallPipeline:
         start_time = time.perf_counter()
         call_event_id = str(ULID())
         args_dict = dict(arguments)
-        self._sync_live_policy()
+        await self._sync_policy(session)
 
         logger.info(f"STARTED | step=on_call_tool | session={session.session_id} | tool={tool_name}")
         logger.info(
@@ -194,6 +187,7 @@ class FirewallPipeline:
             return self._handle_meta_status()
 
         ref = ToolRef.parse(tool_name)
+        discovery_error = await self._check_server_once(ref, session)
         catalog_entry = await self.catalog_repo.get_tool(ref.qualified)
 
         # 1. ACL Check
@@ -213,6 +207,19 @@ class FirewallPipeline:
                     observed_fingerprint=catalog_entry.fingerprint if catalog_entry else "unknown",
                 )
             raise ToolNotAllowedError(tool_name=ref.qualified)
+
+        # The rules above and below read the tool's catalog entry, so a tool without a checked one is never called
+        if discovery_error is not None:
+            raise discovery_error
+        if catalog_entry is None:
+            await self.audit.record(
+                kind="BLOCK",
+                session=session,
+                qualified_ref=ref.qualified,
+                reason=ReasonCode.TOOL_UNKNOWN,
+                details={"step": "catalog"},
+            )
+            raise ToolNotAllowedError(tool_name=ref.qualified, safe_message=f"Tool '{ref.qualified}' is not offered by any configured server.")
 
         # 2. Taint Inspection runs before the approval prompt, so a human is never asked to approve a call that would be blocked anyway
         taint_plan = await self.taint.inspect(ref, args_dict, session, catalog_entry)
@@ -322,6 +329,35 @@ class FirewallPipeline:
         logger.info(f"SUCCESS | step=on_call_tool | session={session.session_id} | tool={ref.qualified}")
 
         return minimized
+
+    async def _ingest_tools(self, server_id: str, raw_tools: list[dict[str, Any]], session: SessionContext) -> None:
+        """Compare a server's current tools with their pins and store them; audit each tool this puts in quarantine."""
+        await self._note_upstream_up(server_id, session)
+        for tool_data in raw_tools:
+            before = await self.catalog_repo.get_tool(ToolRef(server=server_id, tool=tool_data["name"]).qualified)
+            entry = await self.catalog_svc.ingest_tool(
+                server_id=server_id,
+                tool_name=tool_data["name"],
+                description=tool_data.get("description", ""),
+                input_schema=tool_data.get("inputSchema"),
+                output_schema=tool_data.get("outputSchema"),
+            )
+            if entry.status == "quarantined" and not (before and before.status == "quarantined"):
+                await self._audit_quarantine(entry, session)
+        self._checked_servers.add(server_id)
+
+    async def _check_server_once(self, ref: ToolRef, session: SessionContext) -> UpstreamError | None:
+        """Read a server's tools before the first call to it when the client has not listed them; return why that failed, if it did."""
+        upstream = next((u for u in self.upstreams.policy.upstreams if u.id == ref.server), None)
+        if upstream is None or ref.server in self._checked_servers:
+            return None
+        _, raw_tools, error = await self._probe_upstream(upstream)
+        if error is None:
+            await self._ingest_tools(ref.server, raw_tools, session)
+            return None
+        outage = error.reason in (ReasonCode.UPSTREAM_UNAVAILABLE, ReasonCode.UPSTREAM_TIMEOUT)
+        await self._note_upstream_failure(ref.server, error, session, tool=ref.tool, outage=outage)
+        return error
 
     async def _probe_upstream(self, upstream: UpstreamSpec) -> tuple[UpstreamSpec, list[dict[str, Any]], UpstreamError | None]:
         """List one upstream's tools; a failure is returned, not raised, so the other upstreams are not affected."""

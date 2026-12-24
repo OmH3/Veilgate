@@ -13,7 +13,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from veilgate.approval_auth import DecisionSigner, request_deadline
+from veilgate.config.constants import POLICY_CHANGE_REF
 from veilgate.config.policy_loader import PolicyLoader
+from veilgate.exceptions.types import ConfigError
 from veilgate.repositories.approval_repo import ApprovalRepository
 from veilgate.repositories.models import ApprovalRecord
 from veilgate.security.crypto import generate_crockford_token_id
@@ -135,8 +137,13 @@ class ApprovalService:
         return "expired" if late else None
 
     def _save_grant(self, pattern: str) -> None:
-        """Persist an 'allow always' grant as an allow rule in policy.yaml."""
-        self.policy_loader.allow_always(pattern)
+        """Persist an 'allow always' grant as an allow rule in policy.yaml. A policy change is approved one at a time, never "always"."""
+        if pattern == POLICY_CHANGE_REF:
+            return
+        try:
+            self.policy_loader.allow_always(pattern)
+        except ConfigError as e:  # the call itself was approved: only remembering the choice failed
+            logger.warning(f"GRANT_NOT_SAVED | {e.safe_message}")
 
     async def decide_request(
         self,
@@ -281,7 +288,7 @@ class ApprovalService:
 
                     # Persist learned grant if "APPROVED_AND_SAVED" was chosen by another reviewer (the companion)
                     if record.status == "APPROVED_AND_SAVED" and record.decided_by != "developer_gui_modal":
-                        self.policy_loader.allow_always(record.learned_grant or ref.qualified)
+                        self._save_grant(record.learned_grant or ref.qualified)
 
                     return ApprovalDecision(
                         approval_id=approval_id,

@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from pydantic import ValidationError
 
 from veilgate.config.client_entries import unsupported_reason, upstream_fields
 from veilgate.config.policy_models import (
@@ -27,6 +28,23 @@ logger = setup_logger("veilgate.config.policy_loader")
 PACKS_DIR: Path = Path(__file__).parent.parent / "packs"
 
 
+def parse_yaml_mapping(text: str, name: str) -> dict[str, Any]:
+    """Parse YAML text that must hold a mapping (empty text is an empty one).
+
+    Raises:
+        ConfigError: If the text is not valid YAML or not a mapping; `name` says which file it came from.
+    """
+    try:
+        content = yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        raise ConfigError(safe_message=f"Malformed YAML syntax in '{name}': {e}", details={"file": name}) from e
+    if content is None:
+        return {}
+    if not isinstance(content, dict):
+        raise ConfigError(safe_message=f"YAML file '{name}' must contain a top-level mapping.", details={"file": name})
+    return content
+
+
 def load_yaml_file(path: Path) -> dict[str, Any]:
     """Safely parse a YAML file into a dictionary.
 
@@ -42,21 +60,7 @@ def load_yaml_file(path: Path) -> dict[str, Any]:
     try:
         if not path.exists():
             return {}
-        with open(path, encoding="utf-8") as f:
-            content = yaml.safe_load(f)
-            if content is None:
-                return {}
-            if not isinstance(content, dict):
-                raise ConfigError(
-                    safe_message=f"YAML file '{path.name}' must contain a top-level mapping.",
-                    details={"file": str(path)},
-                )
-            return content
-    except yaml.YAMLError as e:
-        raise ConfigError(
-            safe_message=f"Malformed YAML syntax in '{path.name}': {e}",
-            details={"file": str(path)},
-        ) from e
+        return parse_yaml_mapping(path.read_text(encoding="utf-8"), path.name)
     except OSError as e:
         raise ConfigError(
             safe_message=f"Failed to read file '{path.name}': {e}",
@@ -110,6 +114,32 @@ class PolicyLoader:
         self.from_mcp_json_path: Path | None = from_mcp_json
         self.packs_dir: Path = packs_dir or PACKS_DIR
         self._cached_policy: VeilgatePolicy | None = None
+        self.loaded_text: str | None = None  # the policy.yaml text the cached policy was compiled from
+        self.granted_text: str | None = None  # the text an "Allow always" choice wrote, until the policy guard has recorded it
+
+    def read_text(self) -> str | None:
+        """The current text of policy.yaml, or None when there is no file."""
+        if not self.policy_path or not self.policy_path.exists():
+            return None
+        try:
+            return self.policy_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as e:
+            raise ConfigError(safe_message=f"Failed to read file '{self.policy_path.name}': {e}", details={"file": str(self.policy_path)}) from e
+
+    def compile(self, text: str) -> VeilgatePolicy:
+        """Validate a policy text and compile it with the declarative rule packs in packs/*.yaml. Nothing is cached."""
+        name = self.policy_path.name if self.policy_path else "policy"
+        try:
+            policy = VeilgatePolicy.model_validate(parse_yaml_mapping(text, name))
+        except ValidationError as e:
+            raise ConfigError(safe_message=f"Policy validation failed: {e}", details={"policy_path": str(self.policy_path)}) from e
+        self._compile_flat_keywords(policy)
+        self._load_packs(policy)
+        return policy
+
+    def use(self, text: str | None, policy: VeilgatePolicy) -> None:
+        """Make `policy`, compiled from `text`, the one that `load` returns."""
+        self.loaded_text, self._cached_policy = text, policy
 
     def load(self, force_reload: bool = False) -> VeilgatePolicy:
         """Load, compile, and validate the policy: policy.yaml plus the declarative rule packs in packs/*.yaml."""
@@ -133,24 +163,9 @@ class PolicyLoader:
             )
             return policy
 
-        user_raw = load_yaml_file(self.policy_path) if self.policy_path else {}
-        merged_data = dict(user_raw)
-
-        try:
-            policy = VeilgatePolicy.model_validate(merged_data)
-        except Exception as e:
-            raise ConfigError(
-                safe_message=f"Policy validation failed: {e}",
-                details={"policy_path": str(self.policy_path)},
-            ) from e
-
-        # Compile flat protect/drop keywords into deep wildcard JSONPath rules
-        self._compile_flat_keywords(policy)
-
-        # Compile rule packs from packs/*.yaml
-        self._load_packs(policy)
-
-        self._cached_policy = policy
+        text = self.read_text()
+        policy = self.compile(text or "")
+        self.use(text, policy)
         source_name = self.policy_path.name if self.policy_path else "in-memory"
         logger.info(
             f"SUCCESS | Policy compiled successfully from {source_name} "
@@ -252,11 +267,21 @@ class PolicyLoader:
                         logger.warning(f"Failed to parse arg guard in {pack_file.name}: {e}")
 
     def allow_always(self, pattern: str) -> None:
-        """Save an "Allow always" choice as an allow rule at the top of policy.yaml's tools, then reload."""
+        """Save an "Allow always" choice as an allow rule at the top of policy.yaml's tools, then reload.
+
+        Refused when the file is no longer the text in force: rewriting it would turn an edit nobody reviewed into the accepted policy.
+        """
         if not self.policy_path:
             raise ConfigError(safe_message="Cannot save an Allow always grant: the policy is not backed by a file.", details={})
+        self.load()
+        text = self.read_text()
+        if text != self.loaded_text:
+            raise ConfigError(
+                safe_message=f"The Allow always choice was not saved: '{self.policy_path.name}' has changes that were not reviewed yet.",
+                details={"file": str(self.policy_path)},
+            )
         try:
-            user_raw = load_yaml_file(self.policy_path)
+            user_raw = parse_yaml_mapping(text or "", self.policy_path.name)
             tools_list: list[dict[str, Any]] = user_raw.get("tools", [])
             existing = next((r for r in tools_list if str(r.get("match", "")).lower() == pattern.lower()), None)
             if existing is not None:
@@ -265,12 +290,13 @@ class PolicyLoader:
             else:
                 tools_list.insert(0, {"match": pattern, "allow": True, "require_approval": False})
             user_raw["tools"] = tools_list
-            with open(self.policy_path, "w", encoding="utf-8") as f:
-                yaml.safe_dump(user_raw, f, sort_keys=False)
+            new_text = yaml.safe_dump(user_raw, sort_keys=False)
+            self.policy_path.write_text(new_text, encoding="utf-8")
         except OSError as e:
             raise ConfigError(
                 safe_message=f"Failed to save the grant to '{self.policy_path.name}': {e}",
                 details={"file": str(self.policy_path)},
             ) from e
-        self.load(force_reload=True)
+        self.use(new_text, self.compile(new_text))
+        self.granted_text = new_text
         logger.info(f"SUCCESS | Allow always saved for {pattern} in {self.policy_path.name}")

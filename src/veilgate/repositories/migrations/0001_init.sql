@@ -99,6 +99,14 @@ CREATE TABLE IF NOT EXISTS approvals (
 );
 CREATE INDEX IF NOT EXISTS ix_approvals_status ON approvals(status, requested_at);
 
+-- The policy text a human last accepted, per policy file, encrypted with the vault key (it can hold credentials of upstream servers)
+CREATE TABLE IF NOT EXISTS accepted_policy (
+  policy_path    TEXT PRIMARY KEY,
+  ciphertext     BLOB NOT NULL,
+  nonce          BLOB NOT NULL,
+  accepted_at    TEXT NOT NULL
+);
+
 -- Up to 0.2.3 this table kept fields dropped from tool results, unmasked, for the removed veilgate_expand tool. Drop it so those
 -- values do not stay on disk.
 DROP TABLE IF EXISTS result_stash;

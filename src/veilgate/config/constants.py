@@ -30,6 +30,10 @@ TABLE_SCHEMA_CACHE: str = "schema_cache"
 TABLE_AUDIT_EVENTS: str = "audit_events"
 TABLE_APPROVALS: str = "approvals"
 TABLE_TELEMETRY: str = "telemetry"
+TABLE_ACCEPTED_POLICY: str = "accepted_policy"
+
+# The "tool" named in an approval request for an edited policy.yaml
+POLICY_CHANGE_REF: str = "veilgate.policy_change"
 
 # Default operational constants
 DEFAULT_TOKEN_TTL_SECONDS: int = 86_400  # 24 hours
@@ -80,6 +84,11 @@ class ReasonCode(StrEnum):
     UPSTREAM_UNAVAILABLE = "UPSTREAM_UNAVAILABLE"
     UPSTREAM_TIMEOUT = "UPSTREAM_TIMEOUT"
     UPSTREAM_ERROR = "UPSTREAM_ERROR"
+
+    # Policy file
+    POLICY_FIRST_USE = "POLICY_FIRST_USE"
+    POLICY_CHANGE_ACCEPTED = "POLICY_CHANGE_ACCEPTED"
+    POLICY_CHANGE_REJECTED = "POLICY_CHANGE_REJECTED"
 
     # Internal Guardrails
     INTERNAL_FAIL_CLOSED = "INTERNAL_FAIL_CLOSED"

@@ -130,7 +130,8 @@ class UpstreamSpec(BaseModel):
     )
     trust: TrustLevel = Field(
         default=TrustLevel.AUTO,
-        description="Trust level (auto-inferred from server-profiles pack if auto).",
+        description="Trust level (auto-inferred from server-profiles pack if auto). `trusted` also lets this server's read tools "
+        "receive the real value of tokens that came from other servers.",
     )
     pinned_fingerprints: dict[str, str] = Field(
         default_factory=dict,
