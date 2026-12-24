@@ -9,6 +9,10 @@ import json
 import sys
 import tkinter as tk
 
+# About what the arguments box shows without scrolling
+VISIBLE_ARGUMENT_LINES = 6
+VISIBLE_ARGUMENT_CHARS = 400
+
 
 def _force_foreground_windows(root: tk.Tk) -> None:
     """Override Windows STARTUPINFO SW_HIDE inheritance from headless MCP hosts."""
@@ -104,9 +108,14 @@ def show_approval_dialog(tool_name: str, server_id: str, reason: str, args_json:
     )
     args_lbl.pack(fill=tk.X)
 
+    args_frame = tk.Frame(body, bg="#1e293b")
+    args_frame.pack(fill=tk.BOTH, expand=True, pady=(4, 10))
+    scrollbar = tk.Scrollbar(args_frame)
+    scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
     args_box = tk.Text(
-        body,
+        args_frame,
         height=6,
+        yscrollcommand=scrollbar.set,
         bg="#1e293b",
         fg="#e2e8f0",
         font=("Consolas", 9),
@@ -120,9 +129,13 @@ def show_approval_dialog(tool_name: str, server_id: str, reason: str, args_json:
         formatted_args = json.dumps(parsed, indent=2, ensure_ascii=False)
     except Exception:
         formatted_args = args_json
-    args_box.insert("1.0", formatted_args[:600])
+    args_box.insert("1.0", formatted_args)  # all of it: a reviewer must never approve text the window left out
     args_box.configure(state=tk.DISABLED)
-    args_box.pack(fill=tk.BOTH, expand=True, pady=(4, 10))
+    args_box.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+    scrollbar.configure(command=args_box.yview)
+    line_count = formatted_args.count("\n") + 1
+    if line_count > VISIBLE_ARGUMENT_LINES or len(formatted_args) > VISIBLE_ARGUMENT_CHARS:
+        args_lbl.configure(text=f"Arguments ({line_count} lines, scroll to read all):", fg="#fbbf24")
 
     # Action buttons
     btn_frame = tk.Frame(root, bg="#0f172a", padx=20, pady=14)
@@ -187,8 +200,8 @@ def show_approval_dialog(tool_name: str, server_id: str, reason: str, args_json:
 
 
 def main() -> None:
-    """CLI entrypoint for internal popup subprocess."""
-    if len(sys.argv) < 5:
+    """CLI entrypoint for internal popup subprocess. The arguments to show come on stdin: a command line is limited in length."""
+    if len(sys.argv) < 4:
         sys.stdout.write("3\n")
         sys.stdout.flush()
         return
@@ -196,7 +209,7 @@ def main() -> None:
     tool_name = sys.argv[1]
     server_id = sys.argv[2]
     reason = sys.argv[3]
-    args_json = sys.argv[4]
+    args_json = sys.stdin.read()
     choice = show_approval_dialog(tool_name, server_id, reason, args_json)
     sys.stdout.write(f"{choice}\n")
     sys.stdout.flush()

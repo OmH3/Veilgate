@@ -8,6 +8,7 @@ The popup is replaced by a real child process that only sleeps, so closing it is
 """
 
 import asyncio
+import io
 import os
 import subprocess
 import sys
@@ -34,6 +35,7 @@ from veilgate.services.models import SessionContext, ToolRef
 REF = ToolRef.parse("mail.send_email")
 ARGS: dict[str, Any] = {"recipient": "demo@example.invalid"}
 SLEEPER = [sys.executable, "-c", "import time; time.sleep(120)"]
+REAL_POPEN = subprocess.Popen  # taken before any fixture replaces it
 
 
 class _EnvWithoutPytest:
@@ -156,6 +158,53 @@ def test_the_popup_function_closes_its_window_when_cancelled(popups: list[Any]) 
     assert not worker.is_alive()
     assert result == [None], "no decision came from a cancelled popup"
     assert popups[0].poll() is not None, "the popup process is gone"
+
+
+def test_a_request_too_long_for_a_command_line_still_reaches_the_popup(monkeypatch: pytest.MonkeyPatch, popups: list[Any]) -> None:  # noqa: ARG001
+    """Windows caps a command line at 32,767 characters; a large policy change is longer than that."""
+    reader = "import json, sys; print('1' if json.loads(sys.stdin.read()) == {'changes': chr(228) * 100_000} else '3')"
+    argv_seen: list[str] = []
+
+    def popup_that_reads(argv: list[str], **kwargs: Any) -> "subprocess.Popen[str]":
+        argv_seen.extend(argv)
+        return REAL_POPEN([sys.executable, "-c", reader], **kwargs)
+
+    monkeypatch.setattr(approval_service.subprocess, "Popen", popup_that_reads)
+    assert _ask_gui_or_terminal_choice(REF, {"changes": chr(228) * 100_000}, "POLICY_CHANGE_REVIEW", 60) == "1"
+    assert sum(map(len, argv_seen)) < 1_000
+
+
+def test_the_popup_shows_the_arguments_it_reads_from_stdin(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    try:
+        from veilgate import gui_prompt  # noqa: PLC0415 - needs Tk, which some Linux builds of Python lack
+    except ImportError:
+        pytest.skip("this Python has no Tk")
+    shown: list[str] = []
+
+    def dialog(*args: str) -> str:
+        shown.extend(args)
+        return "1"
+
+    monkeypatch.setattr(gui_prompt, "show_approval_dialog", dialog)
+    monkeypatch.setattr(sys, "argv", ["gui_prompt", "mail.send_email", "mail", "WHY"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"to": "x"}'))
+    gui_prompt.main()
+    assert (shown, capsys.readouterr().out) == (["mail.send_email", "mail", "WHY", '{"to": "x"}'], "1\n")
+
+
+@pytest.mark.anyio
+async def test_a_call_waits_until_allow_always_from_the_popup_is_saved(service: ApprovalService, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The popup's task is cancelled when the request ends, which must not cut the saving short."""
+    saved: list[str] = []
+
+    async def slow_save(_text: str) -> None:
+        await asyncio.sleep(0.5)
+        saved.append("saved")
+
+    service.on_grant_saved = slow_save
+    monkeypatch.setattr(approval_service, "_ask_gui_or_terminal_choice", lambda *_args: "2")
+    assert (await ask(service)).status == "APPROVED_AND_SAVED"
+    assert saved == ["saved"]
 
 
 @pytest.mark.anyio

@@ -15,6 +15,7 @@ from veilgate.middleware import (
     InitMiddleware,
 )
 from veilgate.pipeline import FirewallPipeline
+from veilgate.repositories.accepted_policy_repo import AcceptedPolicyRepository
 from veilgate.repositories.approval_repo import ApprovalRepository
 from veilgate.repositories.audit_repo import AuditRepository
 from veilgate.repositories.catalog_repo import CatalogRepository
@@ -29,6 +30,7 @@ from veilgate.services.catalog_service import CatalogService
 from veilgate.services.compaction_service import CompactionService
 from veilgate.services.injection_service import InjectionService
 from veilgate.services.minimizer_service import MinimizerService
+from veilgate.services.policy_guard_service import PolicyGuardService
 from veilgate.services.taint_service import TaintService
 from veilgate.services.tokenizer_service import TokenizerService
 from veilgate.services.upstream_registry import UpstreamRegistry
@@ -52,11 +54,8 @@ async def create_gateway_pipeline(
     master_key = resolve_master_key(master_key_b64)
     crypto = VaultCrypto(master_key)
 
-    # 3. Policy loader and resolved policy
+    # 3. Policy loader
     loader = policy_loader or PolicyLoader(policy_path=settings.policy_path)
-    resolved_policy = policy or loader.load()
-    if not resolved_policy.loaded_detectors:
-        loader._load_packs(resolved_policy)
 
     # 4. Repositories
     session_repo = SessionRepository(db_manager)
@@ -66,7 +65,21 @@ async def create_gateway_pipeline(
     approval_signer = DecisionSigner.load()
     approval_repo = ApprovalRepository(db_manager, signer=approval_signer)
 
-    # 5. Services
+    # 5. Policy in force: the one a human accepted, which is not always the one in the file
+    audit_service = AuditService(audit_repo)
+    approval_service = ApprovalService(
+        approval_repo=approval_repo,
+        policy_loader=loader,
+        timeout_seconds=settings.approval_timeout_seconds,
+        signer=approval_signer,
+    )
+    policy_guard = PolicyGuardService(loader, AcceptedPolicyRepository(db_manager, crypto), approval_service, audit_service)
+    is_built_in_code = policy is not None and policy_loader is None
+    resolved_policy = policy if policy is not None and is_built_in_code else await policy_guard.start()
+    if not resolved_policy.loaded_detectors:
+        loader._load_packs(resolved_policy)
+
+    # 6. Services
     injection_service = InjectionService()
     compaction_service = CompactionService(resolved_policy.compaction)
     acl_service = AclService(resolved_policy)
@@ -79,20 +92,13 @@ async def create_gateway_pipeline(
         compaction_service=compaction_service,
         injection_service=injection_service,
     )
-    approval_service = ApprovalService(
-        approval_repo=approval_repo,
-        policy_loader=loader,
-        timeout_seconds=settings.approval_timeout_seconds,
-        signer=approval_signer,
-    )
-    audit_service = AuditService(audit_repo)
     upstream_registry = UpstreamRegistry(
         policy=resolved_policy,
         default_timeout_seconds=settings.upstream_timeout_seconds,
         log_upstream_stderr=settings.log_upstream_stderr,
     )
 
-    # 6. Pipeline
+    # 7. Pipeline
     pipeline = FirewallPipeline(
         session_repo=session_repo,
         catalog_repo=catalog_repo,
@@ -103,6 +109,7 @@ async def create_gateway_pipeline(
         approval_service=approval_service,
         audit_service=audit_service,
         upstream_registry=upstream_registry,
+        policy_guard=policy_guard,
     )
 
     return pipeline, db_manager
@@ -118,7 +125,7 @@ def create_gateway_server(
         try:
             yield
         finally:
-            await pipeline.upstreams.aclose()
+            await pipeline.aclose()
 
     server = FastMCP(name="Veilgate", lifespan=lifespan)
     context_mw = ContextMiddleware()

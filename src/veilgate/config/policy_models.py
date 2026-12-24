@@ -130,11 +130,12 @@ class UpstreamSpec(BaseModel):
     )
     trust: TrustLevel = Field(
         default=TrustLevel.AUTO,
-        description="Trust level (auto-inferred from server-profiles pack if auto).",
+        description="Trust level (auto-inferred from server-profiles pack if auto). `trusted` also lets this server's read tools "
+        "receive the real value of tokens that came from other servers.",
     )
     pinned_fingerprints: dict[str, str] = Field(
         default_factory=dict,
-        description="Pinned tool schema fingerprints to protect against rug-pulls.",
+        description="Pinned tool fingerprints to protect against rug-pulls. They are checked in addition to the automatic pins.",
     )
     timeout_seconds: float | None = Field(
         default=None,
@@ -232,6 +233,10 @@ class ToolPolicySpec(BaseModel):
     require_approval: bool = Field(
         default=False,
         description="Forces human approval before invocation regardless of risk level.",
+    )
+    shapes_results_only: bool = Field(
+        default=False,
+        description="Set by the loader on the rule it compiles from `protect` and `drop`: it masks results and never decides access.",
     )
 
 

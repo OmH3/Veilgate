@@ -1,19 +1,23 @@
 """Human-in-the-loop (HITL) approval broker service."""
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import IO, Any
 
 from veilgate.approval_auth import DecisionSigner, request_deadline
+from veilgate.config.constants import POLICY_CHANGE_REF
 from veilgate.config.policy_loader import PolicyLoader
+from veilgate.exceptions.types import ConfigError
 from veilgate.repositories.approval_repo import ApprovalRepository
 from veilgate.repositories.models import ApprovalRecord
 from veilgate.security.crypto import generate_crockford_token_id
@@ -52,21 +56,16 @@ def _ask_gui_or_terminal_choice(
             return None
 
     try:
-        args_json = json.dumps(dict(args), default=str, ensure_ascii=False)
         proc = subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "veilgate.gui_prompt",
-                ref.qualified,
-                ref.server,
-                reason,
-                args_json,
-            ],
+            [sys.executable, "-m", "veilgate.gui_prompt", ref.qualified, ref.server, reason],
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,
         )
+        # Written from its own thread: a long text fills the pipe, and a window that never reads it must still be closable
+        stdin, proc.stdin = proc.stdin, None
+        threading.Thread(target=_send_and_close, args=(stdin, json.dumps(dict(args), default=str)), daemon=True).start()
         deadline = time.monotonic() + timeout_seconds
         try:
             while True:
@@ -85,8 +84,14 @@ def _ask_gui_or_terminal_choice(
             return choice
         return None
     except Exception as e:
-        logger.debug(f"Cross-platform GUI prompt unavailable: {e}")
+        logger.warning(f"POPUP_UNAVAILABLE | {ref.qualified} can only be approved in the desktop companion | {type(e).__name__}: {e}")
         return None
+
+
+def _send_and_close(stream: IO[str] | None, text: str) -> None:
+    if stream is not None:
+        with contextlib.suppress(OSError), stream:  # the window was closed before it had read everything
+            stream.write(text)
 
 
 class ApprovalService:
@@ -104,6 +109,8 @@ class ApprovalService:
         self.signer: DecisionSigner = signer or DecisionSigner.load()
         self.policy_loader: PolicyLoader = policy_loader
         self.timeout_seconds: int = timeout_seconds
+        # Set by the policy guard: records the policy text that an "Allow always" choice wrote as accepted
+        self.on_grant_saved: Callable[[str], Awaitable[None]] | None = None
 
     def verify_args_hash(self, record: ApprovalRecord, current_args: Mapping[str, Any]) -> bool:
         """Verify that current invocation arguments match the SHA-256 hash bound at request time."""
@@ -134,9 +141,16 @@ class ApprovalService:
             return "decided_at"
         return "expired" if late else None
 
-    def _save_grant(self, pattern: str) -> None:
-        """Persist an 'allow always' grant as an allow rule in policy.yaml."""
-        self.policy_loader.allow_always(pattern)
+    async def save_grant(self, pattern: str) -> None:
+        """Persist an 'allow always' grant as an allow rule in policy.yaml. A policy change is approved one at a time, never "always"."""
+        if pattern == POLICY_CHANGE_REF:
+            return
+        try:
+            new_text = self.policy_loader.allow_always(pattern)
+            if self.on_grant_saved is not None:
+                await self.on_grant_saved(new_text)
+        except (ConfigError, sqlite3.Error) as e:  # the call itself was approved: only remembering the choice failed
+            logger.warning(f"GRANT_NOT_SAVED | {type(e).__name__}: {e}")
 
     async def decide_request(
         self,
@@ -168,11 +182,11 @@ class ApprovalService:
             )
             # Only a decision that was actually recorded (still pending, not expired) may save a permanent grant
             if recorded and learned_grant:
-                self._save_grant(learned_grant)
+                await self.save_grant(learned_grant)
             return await self.approval_repo.get(record.approval_id)
 
         if learned_grant:
-            self._save_grant(learned_grant)
+            await self.save_grant(learned_grant)
 
         return ApprovalRecord(
             approval_id=target,
@@ -281,7 +295,10 @@ class ApprovalService:
 
                     # Persist learned grant if "APPROVED_AND_SAVED" was chosen by another reviewer (the companion)
                     if record.status == "APPROVED_AND_SAVED" and record.decided_by != "developer_gui_modal":
-                        self.policy_loader.allow_always(record.learned_grant or ref.qualified)
+                        await self.save_grant(record.learned_grant or ref.qualified)
+                    elif record.status == "APPROVED_AND_SAVED":
+                        close_popup.set()
+                        await prompt_task  # it is still saving the grant, and is cancelled below
 
                     return ApprovalDecision(
                         approval_id=approval_id,

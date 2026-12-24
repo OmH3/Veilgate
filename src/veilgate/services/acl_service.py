@@ -83,7 +83,7 @@ class AclService:
 
         # 4. Match against user policy tool rules (in order of definition)
         for tool_rule in self.policy.tools:
-            if fnmatch.fnmatch(qualified.lower(), tool_rule.match.lower()):
+            if not tool_rule.shapes_results_only and fnmatch.fnmatch(qualified.lower(), tool_rule.match.lower()):
                 if tool_rule.require_approval:
                     return AclDecision(
                         decision="REQUIRE_APPROVAL",

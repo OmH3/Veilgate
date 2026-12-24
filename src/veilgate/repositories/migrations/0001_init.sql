@@ -35,6 +35,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_tokens_value ON tokens(session_id, token_ty
 CREATE UNIQUE INDEX IF NOT EXISTS ux_tokens_rendered ON tokens(session_id, rendered);
 CREATE INDEX IF NOT EXISTS ix_tokens_expiry ON tokens(expires_at);
 
+-- Servers that returned a value after the one in tokens.origin_ref did: one value has one token per session, whoever returned it
+CREATE TABLE IF NOT EXISTS token_origins (
+  session_id     TEXT NOT NULL,
+  token_id       TEXT NOT NULL,
+  server_id      TEXT NOT NULL,
+  PRIMARY KEY (session_id, token_id, server_id),
+  FOREIGN KEY (session_id, token_id) REFERENCES tokens(session_id, token_id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS tool_catalog (
   qualified_ref   TEXT PRIMARY KEY,
   server_id       TEXT NOT NULL,
@@ -98,6 +107,14 @@ CREATE TABLE IF NOT EXISTS approvals (
   decided_by     TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_approvals_status ON approvals(status, requested_at);
+
+-- The policy text a human last accepted, per policy file, encrypted with the vault key (it can hold credentials of upstream servers)
+CREATE TABLE IF NOT EXISTS accepted_policy (
+  policy_path    TEXT PRIMARY KEY,
+  ciphertext     BLOB NOT NULL,
+  nonce          BLOB NOT NULL,
+  accepted_at    TEXT NOT NULL
+);
 
 -- Up to 0.2.3 this table kept fields dropped from tool results, unmasked, for the removed veilgate_expand tool. Drop it so those
 -- values do not stay on disk.

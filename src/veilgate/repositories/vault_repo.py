@@ -3,11 +3,15 @@
 import json
 from datetime import UTC, datetime, timedelta
 
-from veilgate.config.constants import TABLE_TOKENS
+from veilgate.config.constants import TABLE_TOKEN_ORIGINS, TABLE_TOKENS
 from veilgate.exceptions.types import TokenNotFoundError, VaultCryptoError
 from veilgate.repositories.db import DatabaseManager
 from veilgate.repositories.models import TokenRecord, TokenRecordCreate
 from veilgate.security.crypto import VaultCrypto
+
+
+def _server_of(origin_ref: str) -> str:
+    return origin_ref.split(".", 1)[0]
 
 
 class VaultRepository:
@@ -18,14 +22,37 @@ class VaultRepository:
         self.crypto: VaultCrypto = crypto
         self._cache: dict[tuple[str, str, str], TokenRecord] = {}
         self._rendered_cache: dict[tuple[str, str], TokenRecord] = {}
+        self._known_origins: set[tuple[str, str, str]] = set()  # (session, token, server) that need no further write
 
     async def get_or_create(self, spec: TokenRecordCreate) -> TokenRecord:
         """Retrieve existing token or mint and encrypt a new one idempotently.
 
         Enforces ADR-4 (session-scoped deterministic stability): if the same
         sensitive value is observed multiple times for the same session and type,
-        the previously minted token is reused.
+        the previously minted token is reused. Every server that returned the value is remembered.
         """
+        record = await self._find_or_mint(spec)
+        origin = (record.session_id, record.token_id, _server_of(spec.origin_ref))
+        if origin not in self._known_origins:
+            if origin[2] != _server_of(record.origin_ref):
+                async with self.db.connection() as conn:
+                    await conn.execute(f"INSERT OR IGNORE INTO {TABLE_TOKEN_ORIGINS} (session_id, token_id, server_id) VALUES (?, ?, ?);", origin)
+                    await conn.commit()
+            self._known_origins.add(origin)
+        return record
+
+    async def was_returned_by(self, record: TokenRecord, server_id: str) -> bool:
+        """True when this server itself returned the value behind the token in this session."""
+        if server_id == _server_of(record.origin_ref):
+            return True
+        async with self.db.connection() as conn:
+            cursor = await conn.execute(
+                f"SELECT 1 FROM {TABLE_TOKEN_ORIGINS} WHERE session_id = ? AND token_id = ? AND server_id = ?;",
+                (record.session_id, record.token_id, server_id),
+            )
+            return await cursor.fetchone() is not None
+
+    async def _find_or_mint(self, spec: TokenRecordCreate) -> TokenRecord:
         value_hmac = self.crypto.compute_hmac(spec.raw_value)
         cache_key = (spec.session_id, spec.token_type, value_hmac)
         if cache_key in self._cache:
