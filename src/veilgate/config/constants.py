@@ -25,6 +25,7 @@ SYNTHETIC_INT_BASE: int = 900_000_000_000
 # SQLite table names
 TABLE_SESSIONS: str = "sessions"
 TABLE_TOKENS: str = "tokens"
+TABLE_TOKEN_ORIGINS: str = "token_origins"
 TABLE_TOOL_CATALOG: str = "tool_catalog"
 TABLE_SCHEMA_CACHE: str = "schema_cache"
 TABLE_AUDIT_EVENTS: str = "audit_events"

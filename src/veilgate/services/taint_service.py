@@ -342,7 +342,8 @@ class TaintService:
                 continue
 
             # 4. Sink macro & pattern authorization check
-            is_sink_allowed = self._check_sink_allowed(ref, record, catalog_entry, finding.arg_path)
+            is_origin = await self.vault_repo.was_returned_by(record, ref.server)
+            is_sink_allowed = self._check_sink_allowed(ref, record, catalog_entry, finding.arg_path, is_origin=is_origin)
             if is_sink_allowed:
                 verdicts.append(
                     TaintVerdict(
@@ -389,8 +390,10 @@ class TaintService:
         record: TokenRecord,
         catalog_entry: CatalogEntryRecord | None,
         arg_path: str = "",
+        *,
+        is_origin: bool,
     ) -> bool:
-        """Evaluate if target tool matches token allowed_sinks patterns or capability macros."""
+        """Evaluate if target tool matches token allowed_sinks patterns or capability macros. `is_origin`: its server returned the value."""
         sinks = record.allowed_sinks_json
         target_qualified = target_ref.qualified
         target_arg = arg_path.split(".")[-1].split("[")[0].lower() if arg_path else ""
@@ -402,16 +405,12 @@ class TaintService:
         if sinks == SinkMacro.TRUSTED_READ.value:
             # A read tool of the server the value came from, or of one the user trusts by name; never an open-world tool. The capability
             # alone is not enough: it is guessed from the tool's name, which the server chooses.
-            is_known_server = target_ref.server == ToolRef.parse(record.origin_ref).server or self._is_trusted_by_user(target_ref)
-            if not is_known_server or catalog_entry is None:
+            if not (is_origin or self._is_trusted_by_user(target_ref)) or catalog_entry is None:
                 return False
             return Capability.READ.value in catalog_entry.capabilities and not catalog_entry.is_open_world
 
         if sinks == SinkMacro.SAME_SERVER_READ.value:
-            origin_server = record.origin_ref.split(".")[0]
-            if target_ref.server == origin_server and catalog_entry:
-                return Capability.READ.value in catalog_entry.capabilities
-            return target_ref.server == origin_server
+            return is_origin and (catalog_entry is None or Capability.READ.value in catalog_entry.capabilities)
 
         def matches_pattern_and_slot(pattern_spec: str) -> bool:
             if ":" in pattern_spec:
