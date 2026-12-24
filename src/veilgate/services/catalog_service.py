@@ -25,11 +25,28 @@ VERB_PATTERNS: list[tuple[str, Capability, RiskLevel]] = [
 ]
 
 
-def compute_tool_fingerprint(name: str, input_schema: dict[str, Any] | None) -> str:
-    """Compute deterministic SHA-256 fingerprint for a tool schema."""
-    canonical_schema = json.dumps(input_schema or {}, sort_keys=True)
-    payload = f"{name}:{canonical_schema}"
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+# Marks a fingerprint of the whole definition. A pin without it was made by 0.2.6 or earlier and covers the name and input schema only.
+FINGERPRINT_PREFIX = "v2:"
+
+
+def compute_tool_fingerprint(
+    name: str,
+    input_schema: dict[str, Any] | None,
+    description: str = "",
+    output_schema: dict[str, Any] | None = None,
+) -> str:
+    """Fingerprint everything about a tool that reaches the model: a poisoned description matters as much as a changed schema."""
+    definition = {"name": name, "description": description, "input": input_schema or {}, "output": output_schema or {}}
+    return FINGERPRINT_PREFIX + hashlib.sha256(json.dumps(definition, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _legacy_fingerprint(name: str, input_schema: dict[str, Any] | None) -> str:
+    """The fingerprint 0.2.6 and earlier stored as a pin."""
+    return hashlib.sha256(f"{name}:{json.dumps(input_schema or {}, sort_keys=True)}".encode()).hexdigest()
+
+
+def _pin_holds(pin: str, fingerprint: str, legacy_fingerprint: str) -> bool:
+    return pin == (fingerprint if pin.startswith(FINGERPRINT_PREFIX) else legacy_fingerprint)
 
 
 class CatalogService:
@@ -91,25 +108,21 @@ class CatalogService:
     ) -> CatalogEntryRecord:
         """Process, fingerprint, verify against rug-pulls, and persist an upstream tool."""
         ref = ToolRef(server=server_id, tool=tool_name)
-        fingerprint = compute_tool_fingerprint(tool_name, input_schema)
+        fingerprint = compute_tool_fingerprint(tool_name, input_schema, description, output_schema)
 
-        # Check pinned fingerprint in policy or previous repository record
-        pinned_fp: str | None = None
+        # 1. Rug-pull detection: the pin in the policy and the one in the catalog must both hold, or the tool is quarantined
         upstream_spec = next((u for u in self.policy.upstreams if u.id == server_id), None)
-        if upstream_spec and tool_name in upstream_spec.pinned_fingerprints:
-            pinned_fp = upstream_spec.pinned_fingerprints[tool_name]
-
         existing = await self.catalog_repo.get_tool(ref.qualified)
-        if existing and existing.pinned_fp:
-            pinned_fp = existing.pinned_fp
+        pins = [pin for pin in (upstream_spec and upstream_spec.pinned_fingerprints.get(tool_name), existing and existing.pinned_fp) if pin]
+        legacy_fingerprint = _legacy_fingerprint(tool_name, input_schema)
+        broken_pin = next((pin for pin in pins if not _pin_holds(pin, fingerprint, legacy_fingerprint)), None)
 
-        # 1. Rug-pull detection: if pinned fingerprint exists and mismatches, quarantine tool
         status = "active"
-        if pinned_fp and pinned_fp != fingerprint:
+        if broken_pin:
             status = "quarantined"
             logger.warning(
-                f"RUG_PULL_DETECTED | Tool {ref.qualified} schema changed unexpectedly! "
-                f"expected={pinned_fp[:12]} observed={fingerprint[:12]} -> QUARANTINED"
+                f"RUG_PULL_DETECTED | Tool {ref.qualified} definition changed unexpectedly! "
+                f"expected={broken_pin[:12]} observed={fingerprint[:12]} -> QUARANTINED"
             )
 
         # 2. Prompt injection & covert Unicode tag scan on tool description (Attack A8 defense)
@@ -119,6 +132,9 @@ class CatalogService:
             logger.warning(
                 f"INJECTION_DETECTED | Tool {ref.qualified} description flagged ({injection_reason}) -> QUARANTINED"
             )
+        # Trust on first use: a tool nobody pinned is pinned as it is now, and any later change needs `veilgate catalog approve`. A pin
+        # from an older version that still holds is replaced, so that it covers the description too. A flagged tool is not pinned.
+        pinned_fp = broken_pin or (fingerprint if pins or not is_malicious else None)
         clean_description = self.injection.sanitize_description(description)
 
         capabilities, risk_level = self.derive_capabilities(tool_name)

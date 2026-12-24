@@ -145,7 +145,7 @@ class ToolNotAllowedError(PolicyViolation):
 
 
 class ToolQuarantinedError(PolicyViolation):
-    """Raised when a tool schema changed unexpectedly without explicit admin re-approval."""
+    """Raised when a tool is quarantined: its definition changed after it was pinned, or its description was flagged."""
 
     def __init__(
         self,
@@ -154,7 +154,7 @@ class ToolQuarantinedError(PolicyViolation):
         observed_fingerprint: str,
     ) -> None:
         super().__init__(
-            safe_message=f"Tool '{tool_name}' schema fingerprint mismatch (quarantined). Admin approval required.",
+            safe_message=f"Tool '{tool_name}' is quarantined: its definition changed or its description was flagged. A person must review it.",
             reason=ReasonCode.TOOL_QUARANTINED,
             details={
                 "tool": tool_name,

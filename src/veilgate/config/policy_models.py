@@ -134,7 +134,7 @@ class UpstreamSpec(BaseModel):
     )
     pinned_fingerprints: dict[str, str] = Field(
         default_factory=dict,
-        description="Pinned tool schema fingerprints to protect against rug-pulls.",
+        description="Pinned tool fingerprints to protect against rug-pulls. They are checked in addition to the automatic pins.",
     )
     timeout_seconds: float | None = Field(
         default=None,
