@@ -10,6 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastmcp.exceptions import ToolError
@@ -26,7 +27,7 @@ from veilgate.exceptions.types import (
     UpstreamUnavailableError,
 )
 from veilgate.gateway import create_gateway_pipeline
-from veilgate.services.models import SessionContext
+from veilgate.services.models import ApprovalDecision, SessionContext
 from veilgate.services.upstream_registry import (
     UpstreamRegistry,
     classify_failure,
@@ -220,8 +221,10 @@ async def test_a_failure_never_triggers_any_other_route_to_the_server(tmp_path: 
     await pipeline.on_list_tools(session)
     with pytest.raises(UpstreamUnavailableError):
         await pipeline.on_call_tool("bad_ping", {}, session)
-    assert registry.calls == [("bad", "ping")], "exactly the one configured attempt, no retry through another path"
-    assert registry.listed == ["bad"]
+    assert registry.listed == ["bad", "bad"], "one discovery, then one attempt to check the server's tools before the call"
+    assert registry.calls == [], "a server whose tools could not be checked is not called, through any path"
+    rows = await pipeline.audit.audit_repo.list_events(kind="UPSTREAM")
+    assert "bad.ping" in [r.qualified_ref for r in rows], "the failed call is audited"
 
 
 @pytest.mark.anyio
@@ -232,6 +235,11 @@ async def test_a_policy_reload_that_removes_an_upstream_forgets_its_outage(tmp_p
     await pipeline.on_list_tools(session)
     assert "bad" in pipeline.upstreams.health
     (tmp_path / "policy.yaml").write_text("version: '1'\nextends: recommended\nupstreams:\n  - id: alpha\n    command: python\n    args: [server.py]\n", encoding="utf-8")
+    pipeline.approvals.request_approval = AsyncMock(  # an edited policy applies only once a human accepts it
+        return_value=ApprovalDecision(approval_id="appr_1", status="APPROVED", decided_by="reviewer")
+    )
+    await pipeline.on_list_tools(session)
+    await asyncio.sleep(0.05)
     await pipeline.on_list_tools(session)
     assert "bad" not in pipeline.upstreams.health
 
