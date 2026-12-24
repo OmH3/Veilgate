@@ -21,7 +21,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from veilgate import gui_prompt
 from veilgate.approval_auth import DecisionSigner
 from veilgate.config.constants import ReasonCode
 from veilgate.config.policy_loader import PolicyLoader
@@ -176,6 +175,10 @@ def test_a_request_too_long_for_a_command_line_still_reaches_the_popup(monkeypat
 
 
 def test_the_popup_shows_the_arguments_it_reads_from_stdin(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    try:
+        from veilgate import gui_prompt  # noqa: PLC0415 - needs Tk, which some Linux builds of Python lack
+    except ImportError:
+        pytest.skip("this Python has no Tk")
     shown: list[str] = []
 
     def dialog(*args: str) -> str:
