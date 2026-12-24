@@ -113,9 +113,10 @@ class CatalogService:
         # 1. Rug-pull detection: the pin in the policy and the one in the catalog must both hold, or the tool is quarantined
         upstream_spec = next((u for u in self.policy.upstreams if u.id == server_id), None)
         existing = await self.catalog_repo.get_tool(ref.qualified)
-        pins = [pin for pin in (upstream_spec and upstream_spec.pinned_fingerprints.get(tool_name), existing and existing.pinned_fp) if pin]
+        catalog_pin = existing.pinned_fp if existing else None
+        policy_pin = upstream_spec.pinned_fingerprints.get(tool_name) if upstream_spec else None
         legacy_fingerprint = _legacy_fingerprint(tool_name, input_schema)
-        broken_pin = next((pin for pin in pins if not _pin_holds(pin, fingerprint, legacy_fingerprint)), None)
+        broken_pin = next((pin for pin in (catalog_pin, policy_pin) if pin and not _pin_holds(pin, fingerprint, legacy_fingerprint)), None)
 
         status = "active"
         if broken_pin:
@@ -132,9 +133,12 @@ class CatalogService:
             logger.warning(
                 f"INJECTION_DETECTED | Tool {ref.qualified} description flagged ({injection_reason}) -> QUARANTINED"
             )
-        # Trust on first use: a tool nobody pinned is pinned as it is now, and any later change needs `veilgate catalog approve`. A pin
-        # from an older version that still holds is replaced, so that it covers the description too. A flagged tool is not pinned.
-        pinned_fp = broken_pin or (fingerprint if pins or not is_malicious else None)
+        # Trust on first use: a tool nobody pinned is pinned as it is now, and any later change needs `veilgate catalog approve`. A flagged
+        # tool is not pinned, nor is one that breaks its pin in the policy. A catalog pin that still holds is stored again in today's form,
+        # so that one made by an older version covers the description too; one that is broken stays as it is until a person approves the tool.
+        may_be_pinned = catalog_pin is not None or not (is_malicious or broken_pin)
+        catalog_pin_is_broken = catalog_pin is not None and not _pin_holds(catalog_pin, fingerprint, legacy_fingerprint)
+        new_catalog_pin = catalog_pin if catalog_pin_is_broken else fingerprint if may_be_pinned else None
         clean_description = self.injection.sanitize_description(description)
 
         capabilities, risk_level = self.derive_capabilities(tool_name)
@@ -193,7 +197,7 @@ class CatalogService:
             qualified_ref=ref.qualified,
             server_id=server_id,
             fingerprint=fingerprint,
-            pinned_fp=pinned_fp,
+            pinned_fp=new_catalog_pin,
             status=status,
             capabilities=capabilities,
             is_open_world=is_open_world,
@@ -206,4 +210,4 @@ class CatalogService:
         )
 
         await self.catalog_repo.upsert_tool(entry)
-        return entry
+        return entry.model_copy(update={"pinned_fp": broken_pin or new_catalog_pin})  # the pin that explains the status, for the audit log
